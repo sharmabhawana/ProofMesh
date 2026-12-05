@@ -377,7 +377,7 @@ function MainDashboard() {
         return (
           <CreateWorkflow
             onNavigate={handleNavigate}
-            onWorkflowComplete={() => handleNavigate("history")}
+            onWorkflowComplete={() => fetchAllData()}
           />
         );
 

@@ -101,10 +101,16 @@ export default function Register({ onSwitchToLogin }) {
       await register(cleanUsername, cleanEmail, password, fullName.trim());
       setSuccess(true);
     } catch (err) {
-      const detail =
-        err?.response?.data?.detail ||
-        "Registration failed. An account with this email or username may already exist.";
-      setError(detail);
+      const detail = err?.response?.data?.detail;
+      if (detail) {
+        setError(typeof detail === "string" ? detail : JSON.stringify(detail));
+      } else if (err?.code === "ECONNABORTED" || !err?.response) {
+        setError(
+          "Unable to reach the ProofMesh registration server. Please check your connection and try again."
+        );
+      } else {
+        setError("Registration failed. An account with this email or username may already exist.");
+      }
     } finally {
       setLoading(false);
     }

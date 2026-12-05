@@ -42,6 +42,7 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (loading) return;
     if (!workflowName.trim() || !taskDescription.trim()) {
       setError("Please provide both a workflow name and task description.");
       return;
@@ -57,15 +58,26 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete }) {
         task_description: taskDescription.trim(),
         model_name: modelName,
       });
+      setError(null);
       setResult(data);
       if (onWorkflowComplete) {
         onWorkflowComplete(data);
       }
     } catch (err) {
-      setError(
-        err?.response?.data?.detail ||
-          "Failed to execute AI workflow. Please check your network and API configuration."
-      );
+      const detail = err?.response?.data?.detail;
+      if (detail) {
+        setError(typeof detail === "string" ? detail : JSON.stringify(detail));
+      } else if (err?.code === "ECONNABORTED") {
+        setError(
+          "The workflow request timed out waiting for the backend response. Execution may still complete on the server—check Workflow History to inspect the saved result."
+        );
+      } else if (!err?.response) {
+        setError(
+          "Unable to reach the ProofMesh backend API. Please verify your network connection and API configuration."
+        );
+      } else {
+        setError("Failed to execute AI workflow. Please check your network and API configuration.");
+      }
     } finally {
       setLoading(false);
     }
@@ -137,7 +149,21 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete }) {
               }}
             >
               <AlertCircle size={18} style={{ flexShrink: 0, marginTop: "2px" }} />
-              <span>{error}</span>
+              <div style={{ flex: 1 }}>
+                <span>{error}</span>
+                {error.includes("Workflow History") && onNavigate && (
+                  <div style={{ marginTop: "8px" }}>
+                    <button
+                      type="button"
+                      className="button button-secondary"
+                      onClick={() => onNavigate("history")}
+                      style={{ fontSize: "12px", padding: "5px 10px", minHeight: "unset" }}
+                    >
+                      Check Workflow History
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -150,7 +176,10 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete }) {
                 type="text"
                 placeholder="e.g. Compliance Audit &amp; Verification"
                 value={workflowName}
-                onChange={(e) => setWorkflowName(e.target.value)}
+                onChange={(e) => {
+                  setWorkflowName(e.target.value);
+                  if (error) setError(null);
+                }}
                 required
                 style={{
                   width: "100%",
@@ -197,7 +226,10 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete }) {
                 rows={5}
                 placeholder="Describe the task for the autonomous agent. The agent will invoke knowledge tools, collect evidence, make structured decisions, and record SHA-256 provenance events."
                 value={taskDescription}
-                onChange={(e) => setTaskDescription(e.target.value)}
+                onChange={(e) => {
+                  setTaskDescription(e.target.value);
+                  if (error) setError(null);
+                }}
                 required
                 style={{
                   width: "100%",
@@ -387,7 +419,7 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete }) {
                     color: "var(--text)",
                   }}
                 >
-                  {result.output}
+                  {result.output || result.error || "No output returned."}
                 </div>
               </div>
 

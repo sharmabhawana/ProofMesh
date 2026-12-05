@@ -96,11 +96,17 @@ export const dashboardService = {
    * Execute real AI agent workflow
    */
   async runWorkflow({ workflow_name, task_description, model_name = "gemini-3.5-flash-lite" }) {
-    const response = await api.post("/api/workflows/run", {
-      workflow_name,
-      task_description,
-      model_name,
-    });
+    const response = await api.post(
+      "/api/workflows/run",
+      {
+        workflow_name,
+        task_description,
+        model_name,
+      },
+      {
+        timeout: 120000,
+      }
+    );
     return response.data;
   },
 
@@ -143,6 +149,7 @@ export const dashboardService = {
       headers: {
         "Content-Type": "multipart/form-data",
       },
+      timeout: 60000,
     });
     return response.data;
   },
@@ -162,7 +169,9 @@ export const dashboardService = {
    * Register or re-link upload (:DataSource) into Neo4j graph
    */
   async registerUploadToNeo4j(uploadId) {
-    const response = await api.post(`/api/uploads/${uploadId}/register-graph`);
+    const response = await api.post(`/api/uploads/${uploadId}/register-graph`, null, {
+      timeout: 60000,
+    });
     return response.data;
   },
 
@@ -244,6 +253,7 @@ export const dashboardService = {
     document.body.appendChild(link);
     link.click();
     link.remove();
+    setTimeout(() => window.URL.revokeObjectURL(url), 1000);
   },
 
   /**
@@ -255,7 +265,9 @@ export const dashboardService = {
   },
 
   async generateDataset(data) {
-    const response = await api.post("/api/datasets/generate", data);
+    const response = await api.post("/api/datasets/generate", data, {
+      timeout: 60000,
+    });
     return response.data;
   },
 

@@ -155,6 +155,23 @@ export default function WorkflowHistory({ onNavigate }) {
         </div>
       </div>
 
+      {/* Running workflow hint */}
+      {filteredWorkflows.some((wf) => wf.status === "running") && (
+        <div
+          style={{
+            padding: "10px 14px",
+            marginBottom: "14px",
+            borderRadius: "8px",
+            background: "rgba(59, 130, 246, 0.08)",
+            border: "1px solid rgba(59, 130, 246, 0.25)",
+            fontSize: "12px",
+            color: "var(--muted)",
+          }}
+        >
+          One or more workflows are currently executing on the backend. Click Refresh after a few seconds to load the completed output.
+        </div>
+      )}
+
       {/* Table */}
       <div className="panel" style={{ padding: 0, overflow: "hidden" }}>
         {loading ? (
@@ -280,12 +297,25 @@ export default function WorkflowHistory({ onNavigate }) {
                 </div>
               </div>
 
+              {selectedWorkflow.results_summary &&
+                typeof selectedWorkflow.results_summary === "object" &&
+                selectedWorkflow.results_summary.evidence && (
+                  <div>
+                    <strong style={{ display: "block", color: "var(--muted)", marginBottom: "4px" }}>
+                      Tool Evidence Captured
+                    </strong>
+                    <div style={{ padding: "10px", background: "var(--panel-soft)", borderRadius: "6px", lineHeight: "1.5" }}>
+                      {selectedWorkflow.results_summary.evidence}
+                    </div>
+                  </div>
+                )}
+
               {selectedWorkflow.results_summary && (
                 <div>
                   <strong style={{ display: "block", color: "var(--muted)", marginBottom: "4px" }}>Agent Output</strong>
                   <div style={{ padding: "12px", background: "var(--panel-soft)", borderRadius: "6px", lineHeight: "1.5" }}>
                     {typeof selectedWorkflow.results_summary === "object"
-                      ? selectedWorkflow.results_summary.output
+                      ? selectedWorkflow.results_summary.output || "No output recorded."
                       : selectedWorkflow.results_summary}
                   </div>
                 </div>
@@ -303,6 +333,10 @@ export default function WorkflowHistory({ onNavigate }) {
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", fontSize: "12px", color: "var(--muted)" }}>
                 <div>Started: {selectedWorkflow.started_at || "N/A"}</div>
                 <div>Completed: {selectedWorkflow.completed_at || "N/A"}</div>
+                {typeof selectedWorkflow.results_summary === "object" &&
+                  selectedWorkflow.results_summary?.events_count != null && (
+                    <div>Provenance Events: {selectedWorkflow.results_summary.events_count}</div>
+                  )}
               </div>
 
               <div style={{ display: "flex", gap: "10px", marginTop: "10px" }}>

@@ -1236,9 +1236,13 @@ def register_dataset_source_in_neo4j(
     retrieval_method = verification_record.get("retrieval_method", "UPLOAD")
     now_iso = datetime.now(timezone.utc).isoformat()
 
+    loader = neo4j_loader_instance
+    created_loader = loader is None
+
     try:
-        from neo4j_loader import Neo4jProvenanceLoader
-        loader = neo4j_loader_instance or Neo4jProvenanceLoader()
+        if loader is None:
+            from neo4j_loader import Neo4jProvenanceLoader
+            loader = Neo4jProvenanceLoader()
 
         query = """
         MERGE (s:DataSource {source_id: $source_id})
@@ -1325,3 +1329,9 @@ def register_dataset_source_in_neo4j(
         verification_record["neo4j_registered"] = False
         verification_record["neo4j_error"] = str(exc)
         return False, f"Neo4j registration skipped or unavailable: {str(exc)}"
+    finally:
+        if created_loader and loader is not None:
+            try:
+                loader.close()
+            except Exception:
+                pass

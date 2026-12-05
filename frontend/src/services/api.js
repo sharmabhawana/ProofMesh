@@ -2,9 +2,13 @@ import axios from "axios";
 
 const resolveBaseUrl = () => {
   const envUrl = import.meta.env.VITE_API_BASE_URL;
-  if (typeof window !== "undefined" && window.location.hostname.includes("onrender.com")) {
+  if (
+    typeof window !== "undefined" &&
+    (window.location.hostname.includes("onrender.com") ||
+      window.location.hostname.includes("vercel.app"))
+  ) {
     if (!envUrl || envUrl.includes("localhost") || envUrl.includes("127.0.0.1")) {
-      return "https://proofmesh-lqvu.onrender.com";
+      return "https://proofmesh-backend.onrender.com";
     }
   }
   return envUrl || "http://127.0.0.1:8000";
@@ -17,7 +21,7 @@ const api = axios.create({
   headers: {
     "Content-Type": "application/json",
   },
-  timeout: 15000,
+  timeout: 30000,
 });
 
 // Request interceptor: inject JWT token if available

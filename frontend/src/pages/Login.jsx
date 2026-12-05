@@ -65,10 +65,16 @@ export default function Login({
         onLoginSuccess(isAdminMode ? "admin" : "overview");
       }
     } catch (err) {
-      const detail =
-        err?.response?.data?.detail ||
-        "Invalid username/email or password. Please verify your credentials.";
-      setError(detail);
+      const detail = err?.response?.data?.detail;
+      if (detail) {
+        setError(typeof detail === "string" ? detail : JSON.stringify(detail));
+      } else if (err?.code === "ECONNABORTED" || !err?.response) {
+        setError(
+          "Unable to reach the ProofMesh authentication server. Please check your connection and try again."
+        );
+      } else {
+        setError("Invalid username/email or password. Please verify your credentials.");
+      }
     } finally {
       setLoading(false);
     }
