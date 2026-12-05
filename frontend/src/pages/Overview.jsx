@@ -116,6 +116,14 @@ export default function Overview({
       >
         {[
           {
+            id: "analyzer",
+            label: "Provenance Analyzer",
+            desc: "Import UCI Bike dataset & verify SHA-256",
+            icon: Database,
+            accent: "#06b6d4",
+            bg: "rgba(6,182,212,0.1)",
+          },
+          {
             id: "create-workflow",
             label: "Run AI Workflow",
             desc: "Execute a live Gemini agent task",

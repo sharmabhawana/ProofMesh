@@ -116,7 +116,7 @@ export default function WorkflowExplorer({
               flexWrap: "wrap",
             }}
           >
-            {["ALL", "Agent", "Tool", "DataSource", "Dataset", "Workflow", "Evidence", "Decision"].map((t) => (
+            {["ALL", "DataSource", "Dataset", "DatasetFile", "SHA256Hash", "Workflow", "Tool", "Evidence", "Decision", "TrainingRun", "ModelVersion"].map((t) => (
               <button
                 key={t}
                 onClick={() => setTypeFilter(t)}

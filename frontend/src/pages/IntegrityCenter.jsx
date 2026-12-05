@@ -406,6 +406,9 @@ export default function IntegrityCenter({
             }}
           >
             <li>
+              <strong>Byte-for-Byte Equality vs. Publisher Identity:</strong> A matching SHA-256 hash establishes byte-for-byte equality against the compared reference snapshot, not independent cryptographic publisher identity unless accompanied by a trusted digital signature.
+            </li>
+            <li>
               <strong>Internal Consistency:</strong> A valid SHA-256 hash chain mathematically guarantees that recorded logs match the chronological ledger without post-facto alterations.
             </li>
             <li>

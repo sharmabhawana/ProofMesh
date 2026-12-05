@@ -1,8 +1,10 @@
+import { useState, useEffect } from "react";
 import {
   Calculator,
   FileCheck2,
   Database,
   LockKeyhole,
+  ShieldAlert,
 } from "lucide-react";
 import {
   BarChart,
@@ -16,6 +18,7 @@ import {
 import TrustGauge from "../components/TrustGauge";
 import LoadingState from "../components/LoadingState";
 import ErrorState from "../components/ErrorState";
+import dashboardService from "../services/dashboardService";
 
 export default function TrustAnalytics({
   trustData,
@@ -23,6 +26,45 @@ export default function TrustAnalytics({
   error,
   onRefresh,
 }) {
+  const [datasets, setDatasets] = useState([]);
+  const [selectedDsId, setSelectedDsId] = useState("");
+  const [dsTrustDetail, setDsTrustDetail] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    dashboardService
+      .getAnalyzedDatasets()
+      .then((list) => {
+        if (!active || !Array.isArray(list)) return;
+        setDatasets(list);
+        if (list.length > 0) {
+          setSelectedDsId(list[0].dataset_id);
+          return dashboardService.getAnalyzedDatasetDetail(list[0].dataset_id).then((d) => {
+            if (active) setDsTrustDetail(d);
+          });
+        }
+        return null;
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSelectDataset = async (dsId) => {
+    setSelectedDsId(dsId);
+    if (!dsId) {
+      setDsTrustDetail(null);
+      return;
+    }
+    try {
+      const d = await dashboardService.getAnalyzedDatasetDetail(dsId);
+      setDsTrustDetail(d);
+    } catch {
+      setDsTrustDetail(null);
+    }
+  };
+
   if (isLoading && !trustData) {
     return <LoadingState message="Computing ProofMesh rule-based trust assessment..." />;
   }
@@ -392,6 +434,73 @@ export default function TrustAnalytics({
           </ul>
         </div>
       )}
+
+      {/* Dataset-Level Evidence-Based Trust Inspector (Section 9) */}
+      <div className="panel" style={{ padding: "22px", borderRadius: "14px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "14px" }}>
+          <div>
+            <div className="eyebrow">DATASET EVIDENCE-BASED TRUST</div>
+            <h3 style={{ margin: "4px 0 0", fontSize: "16px" }}>
+              Per-Dataset Verification &amp; Evidence Distinctions
+            </h3>
+          </div>
+          {datasets.length > 0 && (
+            <select value={selectedDsId} onChange={(e) => handleSelectDataset(e.target.value)} style={{ minWidth: "240px", padding: "8px 10px" }}>
+              {datasets.map((d) => (
+                <option key={d.dataset_id} value={d.dataset_id}>
+                  {d.dataset_name} ({d.verification_status})
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        {!dsTrustDetail?.trust_assessment ? (
+          <p style={{ fontSize: "12.5px", color: "var(--muted)", margin: 0 }}>
+            Import or upload a dataset in the Provenance Analyzer to inspect its 6-factor evidence trust breakdown.
+          </p>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "10px", fontSize: "12px" }}>
+              <div style={{ padding: "12px", background: "var(--panel-soft)", borderRadius: "8px" }}>
+                <div style={{ color: "var(--muted)", fontSize: "11px" }}>Dataset Confidence Index</div>
+                <strong style={{ fontSize: "16px" }}>
+                  {dsTrustDetail.trust_assessment.confidence_index} / 100
+                </strong>
+                <div style={{ fontSize: "11px", color: "var(--muted)" }}>{dsTrustDetail.trust_assessment.trust_category}</div>
+              </div>
+              {Object.entries(dsTrustDetail.trust_assessment.evidence_distinctions || {}).map(([key, val]) => (
+                <div key={key} style={{ padding: "10px", background: "var(--panel-soft)", borderRadius: "8px" }}>
+                  <div style={{ color: "var(--muted)", fontSize: "10.5px", textTransform: "capitalize" }}>
+                    {key.replaceAll("_", " ")}
+                  </div>
+                  <strong style={{ color: val ? (key.includes("mismatch") || key.includes("unknown") ? "#ef4444" : "#10b981") : "var(--muted)" }}>
+                    {val ? "YES" : "NO"}
+                  </strong>
+                </div>
+              ))}
+            </div>
+
+            {dsTrustDetail.trust_assessment.flagged_dependent_workflows?.length > 0 && (
+              <div style={{ padding: "12px", borderRadius: "8px", background: "rgba(239, 68, 68, 0.1)", border: "1px solid rgba(239, 68, 68, 0.3)", fontSize: "12px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#ef4444", fontWeight: 700, marginBottom: "6px" }}>
+                  <ShieldAlert size={15} />
+                  <span>Dependent Workflows Flagged for Integrity Review</span>
+                </div>
+                {dsTrustDetail.trust_assessment.flagged_dependent_workflows.map((fw) => (
+                  <div key={fw.workflow_id}>
+                    <strong>{fw.workflow_name}</strong> ({fw.workflow_id}): {fw.reason}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div style={{ fontSize: "11.5px", color: "var(--muted)" }}>
+              <strong>Formula:</strong> <code>{dsTrustDetail.trust_assessment.formula}</code>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

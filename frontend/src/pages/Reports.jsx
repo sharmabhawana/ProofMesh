@@ -16,6 +16,11 @@ export default function Reports() {
   const [error, setError] = useState(null);
   const [lastUpdated, setLastUpdated] = useState(null);
 
+  const [datasets, setDatasets] = useState([]);
+  const [selectedDatasetId, setSelectedDatasetId] = useState("");
+  const [manifestFormat, setManifestFormat] = useState("both");
+  const [generating, setGenerating] = useState(false);
+
   const fetchReports = async () => {
     setLoading(true);
     setError(null);
@@ -33,18 +38,21 @@ export default function Reports() {
 
   useEffect(() => {
     let active = true;
-    dashboardService
-      .getReports()
-      .then((data) => {
+    Promise.allSettled([dashboardService.getReports(), dashboardService.getAnalyzedDatasets()])
+      .then(([repRes, dsRes]) => {
         if (!active) return;
-        setReports(data);
-        setLastUpdated(new Date());
-        setError(null);
-      })
-      .catch((err) => {
-        if (!active) return;
-        console.error("Failed to fetch reports:", err);
-        setError(err?.response?.data?.detail || "Failed to load analytical reports.");
+        if (repRes.status === "fulfilled") {
+          setReports(repRes.value);
+          setLastUpdated(new Date());
+          setError(null);
+        } else {
+          setError(repRes.reason?.response?.data?.detail || "Failed to load analytical reports.");
+        }
+        if (dsRes.status === "fulfilled") {
+          const dsList = dsRes.value || [];
+          setDatasets(dsList);
+          if (dsList.length > 0) setSelectedDatasetId(dsList[0].dataset_id);
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -57,12 +65,32 @@ export default function Reports() {
   const handleDownload = async (report) => {
     setDownloadingId(report.report_id);
     try {
-      const filename = `${report.report_name.replace(/[^a-zA-Z0-9_-]/g, "_")}.json`;
+      const isPdf =
+        report.report_type?.includes("pdf") ||
+        String(report.safe_file_reference || "").toLowerCase().endsWith(".pdf");
+      const ext = isPdf ? "pdf" : "json";
+      const filename = `${report.report_name.replace(/[^a-zA-Z0-9_-]/g, "_")}.${ext}`;
       await dashboardService.downloadReport(report.report_id, filename);
     } catch {
       alert("Failed to download report. Check your session permissions.");
     } finally {
       setDownloadingId(null);
+    }
+  };
+
+  const handleGenerateManifest = async () => {
+    setGenerating(true);
+    setError(null);
+    try {
+      await dashboardService.generateProvenanceManifest({
+        dataset_id: selectedDatasetId || null,
+        format: manifestFormat,
+      });
+      await fetchReports();
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Failed to generate Provenance Manifest.");
+    } finally {
+      setGenerating(false);
     }
   };
 
@@ -113,6 +141,37 @@ export default function Reports() {
         </div>
       )}
 
+      {/* Provenance Manifest Generator Bar (PDF & JSON) */}
+      <div className="panel" style={{ padding: "16px 20px", marginBottom: "16px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
+          <div>
+            <strong style={{ fontSize: "13.5px" }}>Generate Verifiable Provenance Manifest (PDF &amp; JSON)</strong>
+            <div style={{ fontSize: "12px", color: "var(--muted)" }}>
+              Includes UCI attribution, DOI, SHA-256 comparison, AI workflow evidence, trust factors, impact analysis, and limitations.
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
+            <select value={selectedDatasetId} onChange={(e) => setSelectedDatasetId(e.target.value)} style={{ height: "36px", minWidth: "200px" }}>
+              <option value="">System Provenance Ledger</option>
+              {datasets.map((d) => (
+                <option key={d.dataset_id} value={d.dataset_id}>
+                  {d.dataset_name} ({d.verification_status})
+                </option>
+              ))}
+            </select>
+            <select value={manifestFormat} onChange={(e) => setManifestFormat(e.target.value)} style={{ height: "36px" }}>
+              <option value="both">PDF + JSON</option>
+              <option value="pdf">PDF Only</option>
+              <option value="json">JSON Only</option>
+            </select>
+            <button type="button" className="button button-primary" disabled={generating} onClick={handleGenerateManifest} style={{ height: "36px" }}>
+              <FileText size={15} />
+              <span>{generating ? "Generating..." : "Generate Manifest"}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
       {/* Filter Toolbar */}
       <div className="panel" style={{ padding: "16px 20px", marginBottom: "20px" }}>
         <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", alignItems: "center" }}>
@@ -150,8 +209,10 @@ export default function Reports() {
             }}
           >
             <option value="all">All Report Categories</option>
+            <option value="provenance_manifest_pdf">Provenance Manifest (PDF)</option>
+            <option value="provenance_manifest_json">Provenance Manifest (JSON)</option>
             <option value="provenance">Provenance Execution</option>
-            <option value="upload_validation">Ingestion & Validation</option>
+            <option value="upload_validation">Ingestion &amp; Validation</option>
             <option value="trust">Trust Assessment</option>
             <option value="integrity">Integrity Verification</option>
           </select>
@@ -215,7 +276,13 @@ export default function Reports() {
                         }}
                       >
                         <Download size={16} />
-                        <span>{downloadingId === r.report_id ? "Downloading..." : "Download JSON"}</span>
+                        <span>
+                          {downloadingId === r.report_id
+                            ? "Downloading..."
+                            : r.report_type?.includes("pdf") || String(r.safe_file_reference || "").toLowerCase().endsWith(".pdf")
+                            ? "Download PDF"
+                            : "Download JSON"}
+                        </span>
                       </button>
                     </td>
                   </tr>

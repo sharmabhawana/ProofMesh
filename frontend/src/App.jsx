@@ -24,6 +24,8 @@ import WorkflowHistory from "./pages/WorkflowHistory";
 import UploadCenter from "./pages/UploadCenter";
 import Reports from "./pages/Reports";
 import AgentDataExplorer from "./pages/AgentDataExplorer";
+import ProvenanceAnalyzer from "./pages/ProvenanceAnalyzer";
+import DatasetExplorer from "./pages/DatasetExplorer";
 import LoadingState from "./components/LoadingState";
 import dashboardService from "./services/dashboardService";
 import "./App.css";
@@ -50,6 +52,8 @@ function MainDashboard() {
     const hash = window.location.hash.replace("#/", "").replace("#", "");
     const validPages = [
       "overview",
+      "analyzer",
+      "datasets",
       "workflow",
       "integrity",
       "trust",
@@ -69,6 +73,7 @@ function MainDashboard() {
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [impactPreset, setImpactPreset] = useState(null);
+  const [workflowDatasetId, setWorkflowDatasetId] = useState(null);
 
   // Core backend data states
   const [dashboardData, setDashboardData] = useState({
@@ -104,6 +109,11 @@ function MainDashboard() {
   const navigateToImpactWithPreset = (preset) => {
     setImpactPreset(preset);
     handleNavigate("impact");
+  };
+
+  const navigateToWorkflowWithDataset = (datasetId) => {
+    setWorkflowDatasetId(datasetId);
+    handleNavigate("create-workflow");
   };
 
   // Fetch all backend telemetry payload
@@ -274,6 +284,24 @@ function MainDashboard() {
           />
         );
 
+      case "analyzer":
+        return (
+          <ProvenanceAnalyzer
+            onNavigate={handleNavigate}
+            onImpactWithDataset={navigateToImpactWithPreset}
+            onRunWorkflowWithDataset={navigateToWorkflowWithDataset}
+          />
+        );
+
+      case "datasets":
+        return (
+          <DatasetExplorer
+            onNavigate={handleNavigate}
+            onImpactWithDataset={navigateToImpactWithPreset}
+            onRunWorkflowWithDataset={navigateToWorkflowWithDataset}
+          />
+        );
+
       case "workflow":
         return (
           <WorkflowExplorer
@@ -377,6 +405,7 @@ function MainDashboard() {
         return (
           <CreateWorkflow
             onNavigate={handleNavigate}
+            initialDatasetId={workflowDatasetId}
             onWorkflowComplete={() => fetchAllData()}
           />
         );

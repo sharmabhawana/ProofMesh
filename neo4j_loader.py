@@ -92,6 +92,12 @@ class Neo4jProvenanceLoader:
             "CREATE CONSTRAINT model_name_unique IF NOT EXISTS FOR (m:Model) REQUIRE m.model_name IS UNIQUE",
             "CREATE CONSTRAINT evidence_id_unique IF NOT EXISTS FOR (e:Evidence) REQUIRE e.evidence_id IS UNIQUE",
             "CREATE CONSTRAINT event_id_unique IF NOT EXISTS FOR (p:ProvenanceEvent) REQUIRE p.event_id IS UNIQUE",
+            "CREATE CONSTRAINT file_id_unique IF NOT EXISTS FOR (f:DatasetFile) REQUIRE f.file_id IS UNIQUE",
+            "CREATE CONSTRAINT hash_id_unique IF NOT EXISTS FOR (h:SHA256Hash) REQUIRE h.hash_id IS UNIQUE",
+            "CREATE CONSTRAINT ver_event_id_unique IF NOT EXISTS FOR (v:VerificationEvent) REQUIRE v.event_id IS UNIQUE",
+            "CREATE CONSTRAINT run_id_unique IF NOT EXISTS FOR (tr:TrainingRun) REQUIRE tr.run_id IS UNIQUE",
+            "CREATE CONSTRAINT model_ver_id_unique IF NOT EXISTS FOR (mv:ModelVersion) REQUIRE mv.model_version_id IS UNIQUE",
+            "CREATE CONSTRAINT pred_id_unique IF NOT EXISTS FOR (pr:Prediction) REQUIRE pr.prediction_id IS UNIQUE",
         ]
         try:
             with self.get_session() as session:
@@ -448,6 +454,54 @@ class Neo4jProvenanceLoader:
                 query,
                 agent_id=agent_id,
                 decision_id=decision_id
+            )
+
+    def link_dataset_workflow_decision(
+        self,
+        dataset_id: str,
+        workflow_id: str,
+        workflow_name: str,
+        tool_id: str,
+        evidence_summary: str,
+        decision_summary: str,
+    ):
+        """
+        Connect Dataset -> Workflow -> Tool -> Evidence -> Decision in Neo4j
+        for dataset-aware AI workflows.
+        """
+        evidence_id = f"ev_{workflow_id}"
+        decision_id = f"decision_{workflow_id}"
+        query = """
+        MERGE (d:Dataset {dataset_id: $dataset_id})
+        MERGE (w:Workflow {workflow_id: $workflow_id})
+        SET w.name = $workflow_name,
+            w.status = 'completed'
+        MERGE (t:Tool {tool_id: $tool_id})
+        SET t.name = $tool_id
+        MERGE (e:Evidence {evidence_id: $evidence_id})
+        SET e.content = $evidence_summary
+        MERGE (dec:Decision {decision_id: $decision_id})
+        SET dec.description = $decision_summary,
+            dec.status = 'RECORDED'
+
+        MERGE (d)-[:USED_IN_WORKFLOW]->(w)
+        MERGE (w)-[:USED_DATASET]->(d)
+        MERGE (w)-[:INVOKED_TOOL]->(t)
+        MERGE (t)-[:CAPTURED_EVIDENCE]->(e)
+        MERGE (e)-[:SUPPORTED_DECISION]->(dec)
+        MERGE (d)-[:INFLUENCED]->(dec)
+        """
+        with self.get_session() as session:
+            session.run(
+                query,
+                dataset_id=dataset_id,
+                workflow_id=workflow_id,
+                workflow_name=workflow_name,
+                tool_id=tool_id,
+                evidence_id=evidence_id,
+                evidence_summary=str(evidence_summary or "")[:300],
+                decision_id=decision_id,
+                decision_summary=str(decision_summary or "")[:300],
             )
 
     # ========================================================

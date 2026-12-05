@@ -7,16 +7,25 @@ Enforces resource ownership and prevents file path traversal.
 """
 
 import json
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from auth.models import Report, Workflow
+from auth.models import DatasetRecord, MLTrainingRun, Report, VerificationEventRecord, Workflow
 from auth.db_session import get_db_session
 from auth.security import get_current_user
+from impact_analysis import analyze
+from report_generator import (
+    build_provenance_manifest_payload,
+    write_json_manifest,
+    write_pdf_manifest,
+)
+from trust_assessment import assess_dataset_trust, assess_trust
 
 router = APIRouter(prefix="/api/reports", tags=["Reports"])
 
@@ -93,9 +102,145 @@ def download_report(
             with open(file_path, "w", encoding="utf-8") as rf:
                 json.dump(report_data, rf, indent=2)
 
+        media_type = "application/pdf" if file_path.suffix.lower() == ".pdf" else "application/json"
         return FileResponse(
             path=str(file_path),
             filename=file_path.name,
-            media_type="application/json",
+            media_type=media_type,
         )
+
+
+class GenerateManifestRequest(BaseModel):
+    dataset_id: Optional[str] = None
+    format: str = "both"  # "both" | "pdf" | "json"
+
+
+@router.post("/provenance-manifest", status_code=status.HTTP_201_CREATED)
+def generate_provenance_manifest(
+    req: GenerateManifestRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Generate downloadable JSON and/or PDF Provenance Manifest reports
+    incorporating dataset attribution, SHA-256 verification, workflows,
+    ML training provenance, evidence-based trust, and impact analysis.
+    """
+    user_id = current_user["id"]
+    with get_db_session() as session:
+        ds_query = session.query(DatasetRecord)
+        if current_user["role"] != "admin":
+            ds_query = ds_query.filter(DatasetRecord.user_id == user_id)
+
+        ds_rec = (
+            ds_query.filter(DatasetRecord.dataset_id == req.dataset_id).first()
+            if req.dataset_id
+            else ds_query.order_by(DatasetRecord.created_at.desc()).first()
+        )
+
+        if req.dataset_id and not ds_rec:
+            raise HTTPException(status_code=404, detail="Dataset not found for manifest generation.")
+
+        ds_dict = ds_rec.to_dict() if ds_rec else None
+        target_ds_id = ds_dict["dataset_id"] if ds_dict else None
+
+        events = []
+        if target_ds_id:
+            ev_recs = (
+                session.query(VerificationEventRecord)
+                .filter(VerificationEventRecord.dataset_id == target_ds_id)
+                .order_by(VerificationEventRecord.created_at.desc())
+                .all()
+            )
+            events = [e.to_dict() for e in ev_recs]
+
+        wf_query = session.query(Workflow)
+        if current_user["role"] != "admin":
+            wf_query = wf_query.filter(Workflow.user_id == user_id)
+        all_wfs = [w.to_dict() for w in wf_query.order_by(Workflow.created_at.desc()).all()]
+        if target_ds_id:
+            related_wfs = [
+                w for w in all_wfs
+                if isinstance(w.get("results_summary"), dict)
+                and w["results_summary"].get("dataset_id") == target_ds_id
+            ]
+        else:
+            related_wfs = all_wfs[:10]
+
+        ml_runs = []
+        if target_ds_id:
+            ml_recs = (
+                session.query(MLTrainingRun)
+                .filter(MLTrainingRun.dataset_id == target_ds_id)
+                .order_by(MLTrainingRun.trained_at.desc())
+                .all()
+            )
+            ml_runs = [r.to_dict() for r in ml_recs]
+
+    if ds_dict:
+        trust_rep = assess_dataset_trust(ds_dict, dependent_workflows=related_wfs)
+        try:
+            impact_rep = analyze(driver=None, node_type="Dataset", node_id=ds_dict["dataset_id"])
+        except Exception:
+            impact_rep = None
+    else:
+        try:
+            trust_rep = assess_trust()
+        except Exception:
+            trust_rep = None
+        impact_rep = None
+
+    manifest = build_provenance_manifest_payload(
+        dataset_dict=ds_dict,
+        verification_events=events,
+        workflows=related_wfs,
+        ml_runs=ml_runs,
+        trust_report=trust_rep,
+        impact_report=impact_rep,
+    )
+
+    reports_dir = Path("generated_reports")
+    slug = target_ds_id or f"system_{uuid.uuid4().hex[:8]}"
+    created_reports = []
+    now_dt = datetime.now(timezone.utc)
+    fmt = req.format.lower().strip()
+
+    with get_db_session() as session:
+        if fmt in ("both", "json"):
+            json_id = f"rep_{uuid.uuid4().hex[:12]}"
+            json_path = reports_dir / f"manifest_{slug}_{json_id}.json"
+            write_json_manifest(manifest, json_path)
+            r_json = Report(
+                report_id=json_id,
+                user_id=user_id,
+                workflow_id=target_ds_id,
+                report_type="provenance_manifest_json",
+                report_name=f"Provenance Manifest JSON: {(ds_dict or {}).get('dataset_name', 'System Ledger')}",
+                safe_file_reference=str(json_path.as_posix()),
+                created_at=now_dt,
+            )
+            session.add(r_json)
+            session.flush()
+            created_reports.append(r_json.to_dict())
+
+        if fmt in ("both", "pdf"):
+            pdf_id = f"rep_{uuid.uuid4().hex[:12]}"
+            pdf_path = reports_dir / f"manifest_{slug}_{pdf_id}.pdf"
+            write_pdf_manifest(manifest, pdf_path)
+            r_pdf = Report(
+                report_id=pdf_id,
+                user_id=user_id,
+                workflow_id=target_ds_id,
+                report_type="provenance_manifest_pdf",
+                report_name=f"Provenance Manifest PDF: {(ds_dict or {}).get('dataset_name', 'System Ledger')}",
+                safe_file_reference=str(pdf_path.as_posix()),
+                created_at=now_dt,
+            )
+            session.add(r_pdf)
+            session.flush()
+            created_reports.append(r_pdf.to_dict())
+
+    return {
+        "generated_reports": created_reports,
+        "manifest_preview": manifest,
+    }
 

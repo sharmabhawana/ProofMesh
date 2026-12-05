@@ -6,6 +6,7 @@ Defines database schemas for:
 - Workflows (live AI workflow metadata & execution logs)
 - Reports (analytical reports generated and owned by users)
 - Uploads (customer-submitted provenance logs & audit artifacts)
+- DatasetRecord / VerificationEventRecord / MLTrainingRun / ImpactAnalysisRecord
 """
 
 from datetime import datetime, timezone
@@ -27,6 +28,15 @@ from sqlalchemy.orm import declarative_base, relationship
 Base = declarative_base()
 
 
+def _safe_json_loads(raw_val, default=None):
+    if not raw_val:
+        return default
+    try:
+        return json.loads(raw_val)
+    except Exception:
+        return default
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -38,13 +48,13 @@ class User(Base):
         String(20),
         nullable=False,
         default="user",
-        server_default="user"
+        server_default="user",
     )
     is_active = Column(
         Boolean,
         nullable=False,
         default=True,
-        server_default="1"
+        server_default="1",
     )
     full_name = Column(String(100), nullable=True)
     created_at = Column(
@@ -57,6 +67,10 @@ class User(Base):
     workflows = relationship("Workflow", back_populates="owner", cascade="all, delete-orphan")
     reports = relationship("Report", back_populates="owner", cascade="all, delete-orphan")
     uploads = relationship("Upload", back_populates="owner", cascade="all, delete-orphan")
+    dataset_records = relationship("DatasetRecord", back_populates="owner", cascade="all, delete-orphan")
+    verification_events = relationship("VerificationEventRecord", back_populates="owner", cascade="all, delete-orphan")
+    ml_training_runs = relationship("MLTrainingRun", back_populates="owner", cascade="all, delete-orphan")
+    impact_records = relationship("ImpactAnalysisRecord", back_populates="owner", cascade="all, delete-orphan")
 
     __table_args__ = (
         CheckConstraint("role IN ('admin', 'user')", name="check_user_role"),
@@ -161,7 +175,7 @@ class Report(Base):
     report_id = Column(String(64), nullable=False, unique=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     workflow_id = Column(String(64), nullable=True, index=True)
-    report_type = Column(String(50), nullable=False, index=True)  # provenance, integrity, trust, impact, upload_validation
+    report_type = Column(String(50), nullable=False, index=True)
     report_name = Column(String(150), nullable=False)
     safe_file_reference = Column(String(255), nullable=False)
     created_at = Column(
@@ -293,4 +307,217 @@ class PasswordResetToken(Base):
         return self.to_dict()[key]
 
 
+class DatasetRecord(Base):
+    __tablename__ = "dataset_records"
 
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    dataset_id = Column(String(64), nullable=False, unique=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    dataset_name = Column(String(200), nullable=False)
+    input_method = Column(String(40), nullable=False, default="file_upload")
+    source_url = Column(Text, nullable=True)
+    source_type = Column(String(40), nullable=False, default="LOCAL_UPLOAD")
+    source_platform = Column(String(80), nullable=False, default="Local Upload")
+    declared_origin = Column(Text, nullable=True)
+    publisher = Column(String(200), nullable=True)
+    doi = Column(String(100), nullable=True)
+    license = Column(String(200), nullable=True)
+    version = Column(String(64), nullable=True)
+    retrieval_timestamp = Column(DateTime(timezone=True), nullable=True)
+    filename = Column(String(255), nullable=False)
+    file_type = Column(String(20), nullable=False)
+    file_size = Column(Integer, nullable=False, default=0)
+    sha256_hash = Column(String(64), nullable=False, index=True)
+    reference_sha256 = Column(String(64), nullable=True)
+    algorithm = Column(String(20), nullable=False, default="SHA-256")
+    hash_generated_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+    comparison_result = Column(String(50), nullable=False, default="SOURCE_NOT_PROVIDED")
+    verification_status = Column(String(50), nullable=False, default="SOURCE_NOT_PROVIDED")
+    is_integrity_compromised = Column(Boolean, nullable=False, default=False)
+    row_count = Column(Integer, nullable=True)
+    column_count = Column(Integer, nullable=True)
+    columns_json = Column(Text, nullable=True)
+    declared_metadata_json = Column(Text, nullable=True)
+    observed_evidence_json = Column(Text, nullable=True)
+    storage_path = Column(String(255), nullable=False)
+    parent_dataset_id = Column(String(64), nullable=True, index=True)
+    neo4j_registered = Column(Boolean, nullable=False, default=False)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    owner = relationship("User", back_populates="dataset_records")
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "dataset_id": self.dataset_id,
+            "user_id": self.user_id,
+            "dataset_name": self.dataset_name,
+            "input_method": self.input_method,
+            "source_url": self.source_url,
+            "source_type": self.source_type,
+            "source_platform": self.source_platform,
+            "declared_origin": self.declared_origin,
+            "publisher": self.publisher,
+            "doi": self.doi,
+            "license": self.license,
+            "version": self.version,
+            "retrieval_timestamp": str(self.retrieval_timestamp) if self.retrieval_timestamp else None,
+            "filename": self.filename,
+            "file_type": self.file_type,
+            "file_size": self.file_size,
+            "sha256_hash": self.sha256_hash,
+            "reference_sha256": self.reference_sha256,
+            "algorithm": self.algorithm,
+            "hash_generated_at": str(self.hash_generated_at) if self.hash_generated_at else None,
+            "comparison_result": self.comparison_result,
+            "verification_status": self.verification_status,
+            "is_integrity_compromised": bool(self.is_integrity_compromised),
+            "row_count": self.row_count,
+            "column_count": self.column_count,
+            "columns": _safe_json_loads(self.columns_json, []),
+            "declared_metadata": _safe_json_loads(self.declared_metadata_json, {}),
+            "observed_evidence": _safe_json_loads(self.observed_evidence_json, {}),
+            "storage_path": self.storage_path,
+            "parent_dataset_id": self.parent_dataset_id,
+            "neo4j_registered": bool(self.neo4j_registered),
+            "created_at": str(self.created_at) if self.created_at else "",
+        }
+
+
+class VerificationEventRecord(Base):
+    __tablename__ = "verification_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    event_id = Column(String(64), nullable=False, unique=True, index=True)
+    dataset_id = Column(String(64), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    event_type = Column(String(60), nullable=False)
+    status = Column(String(50), nullable=False)
+    computed_sha256 = Column(String(64), nullable=False)
+    reference_sha256 = Column(String(64), nullable=True)
+    source_url = Column(Text, nullable=True)
+    explanation = Column(Text, nullable=True)
+    details_json = Column(Text, nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    owner = relationship("User", back_populates="verification_events")
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "event_id": self.event_id,
+            "dataset_id": self.dataset_id,
+            "user_id": self.user_id,
+            "event_type": self.event_type,
+            "status": self.status,
+            "computed_sha256": self.computed_sha256,
+            "reference_sha256": self.reference_sha256,
+            "source_url": self.source_url,
+            "explanation": self.explanation,
+            "details": _safe_json_loads(self.details_json, {}),
+            "created_at": str(self.created_at) if self.created_at else "",
+        }
+
+
+class MLTrainingRun(Base):
+    __tablename__ = "ml_training_runs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    run_id = Column(String(64), nullable=False, unique=True, index=True)
+    dataset_id = Column(String(64), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    model_name = Column(String(100), nullable=False, default="RandomForestRegressor")
+    model_version = Column(String(50), nullable=False, default="v1.0.0")
+    dataset_sha256 = Column(String(64), nullable=False)
+    target_column = Column(String(64), nullable=False, default="cnt")
+    features_json = Column(Text, nullable=False)
+    dropped_leakage_columns_json = Column(Text, nullable=False)
+    preprocessing_notes = Column(Text, nullable=True)
+    hyperparameters_json = Column(Text, nullable=False)
+    mae = Column(Float, nullable=False)
+    rmse = Column(Float, nullable=False)
+    r2_score = Column(Float, nullable=False)
+    train_rows = Column(Integer, nullable=False)
+    test_rows = Column(Integer, nullable=False)
+    sample_predictions_json = Column(Text, nullable=True)
+    artifact_path = Column(String(255), nullable=False)
+    trained_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    owner = relationship("User", back_populates="ml_training_runs")
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "run_id": self.run_id,
+            "dataset_id": self.dataset_id,
+            "user_id": self.user_id,
+            "model_name": self.model_name,
+            "model_version": self.model_version,
+            "dataset_sha256": self.dataset_sha256,
+            "target_column": self.target_column,
+            "features": _safe_json_loads(self.features_json, []),
+            "dropped_leakage_columns": _safe_json_loads(self.dropped_leakage_columns_json, []),
+            "preprocessing_notes": self.preprocessing_notes,
+            "hyperparameters": _safe_json_loads(self.hyperparameters_json, {}),
+            "metrics": {
+                "mae": round(self.mae, 4),
+                "rmse": round(self.rmse, 4),
+                "r2": round(self.r2_score, 4),
+            },
+            "train_rows": self.train_rows,
+            "test_rows": self.test_rows,
+            "sample_predictions": _safe_json_loads(self.sample_predictions_json, []),
+            "artifact_path": self.artifact_path,
+            "trained_at": str(self.trained_at) if self.trained_at else "",
+        }
+
+
+class ImpactAnalysisRecord(Base):
+    __tablename__ = "impact_analysis_records"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    impact_id = Column(String(64), nullable=False, unique=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    root_node_type = Column(String(40), nullable=False)
+    root_node_id = Column(String(128), nullable=False, index=True)
+    affected_workflows_json = Column(Text, nullable=True)
+    affected_decisions_json = Column(Text, nullable=True)
+    traversed_edges_json = Column(Text, nullable=True)
+    summary = Column(Text, nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    owner = relationship("User", back_populates="impact_records")
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "impact_id": self.impact_id,
+            "user_id": self.user_id,
+            "root_node_type": self.root_node_type,
+            "root_node_id": self.root_node_id,
+            "affected_workflows": _safe_json_loads(self.affected_workflows_json, []),
+            "affected_decisions": _safe_json_loads(self.affected_decisions_json, []),
+            "traversed_edges": _safe_json_loads(self.traversed_edges_json, []),
+            "summary": self.summary,
+            "created_at": str(self.created_at) if self.created_at else "",
+        }

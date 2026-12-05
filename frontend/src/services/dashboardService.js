@@ -95,18 +95,23 @@ export const dashboardService = {
   /**
    * Execute real AI agent workflow
    */
-  async runWorkflow({ workflow_name, task_description, model_name = "gemini-3.5-flash-lite" }) {
-    const response = await api.post(
-      "/api/workflows/run",
-      {
-        workflow_name,
-        task_description,
-        model_name,
-      },
-      {
-        timeout: 120000,
-      }
-    );
+  async runWorkflow({
+    workflow_name,
+    task_description,
+    model_name = "gemini-3.5-flash-lite",
+    dataset_id = null,
+  }) {
+    const payload = {
+      workflow_name,
+      task_description,
+      model_name,
+    };
+    if (dataset_id) {
+      payload.dataset_id = dataset_id;
+    }
+    const response = await api.post("/api/workflows/run", payload, {
+      timeout: 120000,
+    });
     return response.data;
   },
 
@@ -268,6 +273,128 @@ export const dashboardService = {
     const response = await api.post("/api/datasets/generate", data, {
       timeout: 60000,
     });
+    return response.data;
+  },
+
+  // ==========================================================
+  // Universal Data Provenance Analyzer & UCI Benchmark
+  // ==========================================================
+  async getUciMetadata() {
+    const response = await api.get("/api/analyzer/uci-metadata");
+    return response.data;
+  },
+
+  async importUciBenchmark(targetFile = "hour.csv") {
+    const response = await api.post(
+      "/api/analyzer/import-uci-benchmark",
+      { target_file: targetFile },
+      { timeout: 60000 }
+    );
+    return response.data;
+  },
+
+  async analyzerUploadFile(file, meta = {}) {
+    const formData = new FormData();
+    formData.append("file", file);
+    Object.entries(meta).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== "") {
+        formData.append(k, v);
+      }
+    });
+    const response = await api.post("/api/analyzer/upload-file", formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+      timeout: 60000,
+    });
+    return response.data;
+  },
+
+  async analyzerFetchUrl(payload) {
+    const response = await api.post("/api/analyzer/fetch-url", payload, {
+      timeout: 60000,
+    });
+    return response.data;
+  },
+
+  async analyzerVerifyFileWithUrl(file, meta = {}) {
+    const formData = new FormData();
+    formData.append("file", file);
+    Object.entries(meta).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== "") {
+        formData.append(k, v);
+      }
+    });
+    const response = await api.post("/api/analyzer/verify-file-with-url", formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+      timeout: 60000,
+    });
+    return response.data;
+  },
+
+  async runTamperExperiment(payload = {}) {
+    const response = await api.post("/api/analyzer/tamper-experiment", payload, {
+      timeout: 60000,
+    });
+    return response.data;
+  },
+
+  async flagDatasetIntegrity(datasetId, compromised = true, reason = "") {
+    const response = await api.post(`/api/analyzer/datasets/${datasetId}/flag-integrity`, {
+      compromised,
+      reason: reason || undefined,
+    });
+    return response.data;
+  },
+
+  async getAnalyzedDatasets() {
+    const response = await api.get("/api/analyzer/datasets");
+    return response.data;
+  },
+
+  async getAnalyzedDatasetDetail(datasetId) {
+    const response = await api.get(`/api/analyzer/datasets/${datasetId}`);
+    return response.data;
+  },
+
+  async compareAnalyzedDatasets(datasetIdA, datasetIdB) {
+    const response = await api.post("/api/analyzer/compare", {
+      dataset_id_a: datasetIdA,
+      dataset_id_b: datasetIdB,
+    });
+    return response.data;
+  },
+
+  // ==========================================================
+  // Optional Reproducible ML Provenance Experiment
+  // ==========================================================
+  async trainBikeModel(payload = {}) {
+    const response = await api.post("/api/ml/train-bike-model", payload, {
+      timeout: 90000,
+    });
+    return response.data;
+  },
+
+  async getMlRuns() {
+    const response = await api.get("/api/ml/runs");
+    return response.data;
+  },
+
+  async predictBikeDemand(runId, features) {
+    const response = await api.post("/api/ml/predict", {
+      run_id: runId,
+      features,
+    });
+    return response.data;
+  },
+
+  // ==========================================================
+  // PDF & JSON Provenance Manifest Generation
+  // ==========================================================
+  async generateProvenanceManifest({ dataset_id = null, format = "both" } = {}) {
+    const response = await api.post(
+      "/api/reports/provenance-manifest",
+      { dataset_id, format },
+      { timeout: 60000 }
+    );
     return response.data;
   },
 

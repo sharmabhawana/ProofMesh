@@ -29,7 +29,22 @@ REPORT_DIR = BASE_DIR / "impact_reports"
 
 GENESIS_HASH = "0" * 64
 
-VALID_NODE_TYPES = ["DataSource", "Agent", "Tool", "Decision", "Dataset", "Workflow", "Evidence", "Model"]
+VALID_NODE_TYPES = [
+    "DataSource",
+    "Agent",
+    "Tool",
+    "Decision",
+    "Dataset",
+    "Workflow",
+    "Evidence",
+    "Model",
+    "DatasetFile",
+    "SHA256Hash",
+    "VerificationEvent",
+    "TrainingRun",
+    "ModelVersion",
+    "Prediction",
+]
 
 IDENTIFIER_PROPERTIES = (
     "source_id",
@@ -39,6 +54,11 @@ IDENTIFIER_PROPERTIES = (
     "dataset_id",
     "workflow_id",
     "evidence_id",
+    "file_id",
+    "hash_id",
+    "run_id",
+    "model_version_id",
+    "prediction_id",
     "model_name",
     "request_id",
     "event_id",
@@ -460,10 +480,144 @@ def build_graph_from_provenance_log():
     return nodes, edges
 
 
+def build_graph_from_database():
+    """
+    Build Dataset -> Workflow -> Decision and Dataset -> TrainingRun -> ModelVersion -> Prediction
+    graph edges directly from PostgreSQL/SQLite persistence records.
+    """
+    nodes = {}
+    edges = []
+    seen_edges = set()
+
+    def add_edge(src: str, tgt: str, rel: str):
+        key = (src, tgt, rel)
+        if key not in seen_edges:
+            seen_edges.add(key)
+            edges.append({"source": src, "target": tgt, "relationship": rel})
+
+    try:
+        from auth.db_session import get_db_session
+        from auth.models import DatasetRecord, MLTrainingRun, Workflow
+
+        with get_db_session() as session:
+            datasets = session.query(DatasetRecord).all()
+            workflows = session.query(Workflow).all()
+            ml_runs = session.query(MLTrainingRun).all()
+
+            for ds in datasets:
+                ds_dict = ds.to_dict()
+                ds_key = f"node_dataset_{ds_dict['dataset_id']}"
+                nodes[ds_key] = {
+                    "labels": ["Dataset"],
+                    "properties": {
+                        "dataset_id": ds_dict["dataset_id"],
+                        "name": ds_dict["dataset_name"],
+                        "sha256": ds_dict["sha256_hash"],
+                        "verification_status": ds_dict["verification_status"],
+                        "is_integrity_compromised": ds_dict["is_integrity_compromised"],
+                        "filename": ds_dict["filename"],
+                    },
+                }
+                src_key = f"node_source_{ds_dict['dataset_id']}"
+                nodes[src_key] = {
+                    "labels": ["DataSource"],
+                    "properties": {
+                        "source_id": f"src_{ds_dict['dataset_id']}",
+                        "name": ds_dict["source_platform"],
+                        "source_url": ds_dict.get("source_url") or "",
+                    },
+                }
+                add_edge(src_key, ds_key, "SUPPLIED_DATASET")
+
+                file_key = f"node_file_{ds_dict['dataset_id']}"
+                nodes[file_key] = {
+                    "labels": ["DatasetFile"],
+                    "properties": {
+                        "file_id": f"file_{ds_dict['dataset_id']}",
+                        "name": ds_dict["filename"],
+                    },
+                }
+                add_edge(ds_key, file_key, "HAS_FILE")
+
+                if ds_dict.get("parent_dataset_id"):
+                    parent_key = f"node_dataset_{ds_dict['parent_dataset_id']}"
+                    if parent_key in nodes:
+                        add_edge(parent_key, ds_key, "MODIFIED_COPY")
+
+            for wf in workflows:
+                wf_dict = wf.to_dict()
+                summary = wf_dict.get("results_summary")
+                if not isinstance(summary, dict):
+                    continue
+                ds_id = summary.get("dataset_id")
+                if not ds_id:
+                    continue
+                ds_key = f"node_dataset_{ds_id}"
+                wf_key = f"node_workflow_{wf_dict['workflow_id']}"
+                nodes[wf_key] = {
+                    "labels": ["Workflow"],
+                    "properties": {
+                        "workflow_id": wf_dict["workflow_id"],
+                        "name": wf_dict["workflow_name"],
+                        "status": wf_dict["status"],
+                    },
+                }
+                add_edge(ds_key, wf_key, "USED_IN_WORKFLOW")
+
+                dec_key = f"node_decision_{wf_dict['workflow_id']}"
+                nodes[dec_key] = {
+                    "labels": ["Decision"],
+                    "properties": {
+                        "decision_id": f"decision_{wf_dict['workflow_id']}",
+                        "name": f"Decision: {wf_dict['workflow_name']}",
+                        "output": str(summary.get("output") or "")[:200],
+                    },
+                }
+                add_edge(wf_key, dec_key, "SUPPORTED_DECISION")
+
+            for run in ml_runs:
+                r = run.to_dict()
+                ds_key = f"node_dataset_{r['dataset_id']}"
+                run_key = f"node_mlrun_{r['run_id']}"
+                mv_id = f"{r['model_name']}:{r['model_version']}:{r['run_id']}"
+                mv_key = f"node_mv_{r['run_id']}"
+                nodes[run_key] = {
+                    "labels": ["TrainingRun"],
+                    "properties": {
+                        "run_id": r["run_id"],
+                        "name": f"TrainingRun ({r['model_name']})",
+                        "dataset_sha256": r["dataset_sha256"],
+                    },
+                }
+                nodes[mv_key] = {
+                    "labels": ["ModelVersion"],
+                    "properties": {
+                        "model_version_id": mv_id,
+                        "name": f"{r['model_name']} {r['model_version']}",
+                        "r2": r["metrics"]["r2"],
+                    },
+                }
+                add_edge(ds_key, run_key, "TRAINED_MODEL_IN")
+                add_edge(run_key, mv_key, "PRODUCED_VERSION")
+    except Exception:
+        pass
+
+    return nodes, edges
+
+
 def load_graph(driver):
-    """Load all graph nodes and directed relationships."""
+    """Load all graph nodes and directed relationships (merging DB provenance if offline or partial)."""
     if driver is None:
-        return build_graph_from_provenance_log()
+        log_nodes, log_edges = build_graph_from_provenance_log()
+        db_nodes, db_edges = build_graph_from_database()
+        log_nodes.update(db_nodes)
+        existing = {(e["source"], e["target"], e["relationship"]) for e in log_edges}
+        for e in db_edges:
+            k = (e["source"], e["target"], e["relationship"])
+            if k not in existing:
+                existing.add(k)
+                log_edges.append(e)
+        return log_nodes, log_edges
 
     nodes = {}
     edges = []
@@ -486,7 +640,14 @@ def load_graph(driver):
            properties(n) AS properties
     """
 
-    with driver.session(database=NEO4J_DATABASE) as session:
+    from urllib.parse import urlparse
+    parsed = urlparse(NEO4J_URI)
+    is_cloud = parsed.scheme in ("neo4j+s", "bolt+s", "neo4j+ssc", "bolt+ssc") or (
+        parsed.hostname and "databases.neo4j.io" in parsed.hostname
+    )
+    session_cm = driver.session() if is_cloud else driver.session(database=NEO4J_DATABASE)
+
+    with session_cm as session:
         for record in session.run(relationship_query):
             source_id = record["source_element"]
             target_id = record["target_element"]
@@ -827,6 +988,22 @@ def analyze(
             )
 
             decision["matched_changed_event_ids"] = sorted(matched_ids)
+
+    # Also flag decisions downstream of an integrity-compromised Dataset node
+    if node_type == "Dataset":
+        ds_props = start_node.get("properties", {})
+        is_compromised = (
+            bool(ds_props.get("is_integrity_compromised"))
+            or str(ds_props.get("verification_status", "")).upper() == "HASH_MISMATCH"
+        )
+        if is_compromised:
+            for decision in affected_decisions:
+                decision["status"] = "INTEGRITY_REVIEW_REQUIRED"
+                decision["reason"] = (
+                    "Dependent decision relies on a dataset flagged with HASH_MISMATCH / "
+                    "compromised integrity. This does not prove the decision is incorrect, "
+                    "but its supporting data integrity requires review."
+                )
 
     report = {
         "project": "ProofMesh",

@@ -27,11 +27,36 @@ export default function ImpactAnalysis({
     Boolean(initialSelection?.node_id || "controlled_proofmesh_knowledge_base")
   );
   const [error, setError] = useState(null);
+  const [analyzedDatasets, setAnalyzedDatasets] = useState([]);
 
-  // Extract available sources from actual Neo4j workflow nodes
-  const availableSources = (workflowData?.nodes || []).filter(
-    (n) => n.type === "DataSource" || n.type === "Agent"
+  useEffect(() => {
+    let active = true;
+    dashboardService
+      .getAnalyzedDatasets()
+      .then((list) => {
+        if (active && Array.isArray(list)) setAnalyzedDatasets(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Extract available sources from actual Neo4j workflow nodes + analyzed datasets
+  const graphSources = (workflowData?.nodes || []).filter(
+    (n) => n.type === "DataSource" || n.type === "Agent" || n.type === "Dataset"
   );
+  const existingIds = new Set(graphSources.map((s) => String(s.id)));
+  const datasetNodes = analyzedDatasets
+    .filter((ds) => !existingIds.has(String(ds.dataset_id)))
+    .map((ds) => ({
+      id: ds.dataset_id,
+      type: "Dataset",
+      properties: {
+        name: `${ds.dataset_name} [${ds.verification_status}]`,
+      },
+    }));
+  const availableSources = [...datasetNodes, ...graphSources];
 
   const runAnalysis = useCallback(async () => {
     if (!selectedNodeId) return;

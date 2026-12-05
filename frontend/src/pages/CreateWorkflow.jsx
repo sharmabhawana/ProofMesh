@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   Play,
   Cpu,
@@ -12,6 +12,8 @@ import {
   ArrowRight,
   Activity,
   RefreshCw,
+  Database,
+  BarChart3,
 } from "lucide-react";
 import dashboardService from "../services/dashboardService";
 
@@ -22,6 +24,7 @@ const EVENT_TYPE_STYLES = {
   TOOL_START: { color: "#f59e0b", label: "Tool Start" },
   TOOL_END: { color: "#10b981", label: "Tool End" },
   TOOL_ERROR: { color: "#ef4444", label: "Tool Error" },
+  DATASET_USED: { color: "#0ea5e9", label: "Dataset Used" },
   EVIDENCE_CAPTURED: { color: "#06b6d4", label: "Evidence" },
   INTERMEDIATE_DECISION: { color: "#8b5cf6", label: "Reasoning" },
   DECISION: { color: "#10b981", label: "Final Decision" },
@@ -31,14 +34,48 @@ function getEventStyle(type) {
   return EVENT_TYPE_STYLES[type] || { color: "var(--muted)", label: type };
 }
 
-export default function CreateWorkflow({ onNavigate, onWorkflowComplete }) {
+export default function CreateWorkflow({ onNavigate, onWorkflowComplete, initialDatasetId = null }) {
   const [workflowName, setWorkflowName] = useState("");
   const [taskDescription, setTaskDescription] = useState("");
   const [modelName, setModelName] = useState("gemini-3.5-flash-lite");
+  const [datasets, setDatasets] = useState([]);
+  const [selectedDatasetId, setSelectedDatasetId] = useState(initialDatasetId || "");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [showEventsDetail, setShowEventsDetail] = useState(false);
+
+  // Optional Reproducible ML Experiment state (strictly separate from Gemini)
+  const [mlRuns, setMlRuns] = useState([]);
+  const [mlTraining, setMlTraining] = useState(false);
+  const [mlError, setMlError] = useState(null);
+  const [latestMlRun, setLatestMlRun] = useState(null);
+  const [predResult, setPredResult] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    Promise.allSettled([dashboardService.getAnalyzedDatasets(), dashboardService.getMlRuns()]).then(
+      ([dsRes, mlRes]) => {
+        if (!active) return;
+        if (dsRes.status === "fulfilled") {
+          const list = dsRes.value || [];
+          setDatasets(list);
+          if (!initialDatasetId && list.length > 0) {
+            const preferred = list.find((d) => d.filename === "hour.csv" && !d.is_integrity_compromised) || list[0];
+            if (preferred) setSelectedDatasetId((prev) => prev || preferred.dataset_id);
+          }
+        }
+        if (mlRes.status === "fulfilled") {
+          const runs = mlRes.value || [];
+          setMlRuns(runs);
+          if (runs.length > 0) setLatestMlRun(runs[0]);
+        }
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [initialDatasetId]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -57,6 +94,7 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete }) {
         workflow_name: workflowName.trim(),
         task_description: taskDescription.trim(),
         model_name: modelName,
+        dataset_id: selectedDatasetId || null,
       });
       setError(null);
       setResult(data);
@@ -94,6 +132,49 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete }) {
     setResult(null);
     setError(null);
     setShowEventsDetail(false);
+  };
+
+  const handleTrainMlBaseline = async () => {
+    setMlTraining(true);
+    setMlError(null);
+    setPredResult(null);
+    try {
+      const run = await dashboardService.trainBikeModel({
+        dataset_id: selectedDatasetId || undefined,
+      });
+      setLatestMlRun(run);
+      const updated = await dashboardService.getMlRuns();
+      setMlRuns(updated);
+    } catch (err) {
+      setMlError(err?.response?.data?.detail || "ML training experiment failed.");
+    } finally {
+      setMlTraining(false);
+    }
+  };
+
+  const handleRunSamplePrediction = async () => {
+    if (!latestMlRun) return;
+    setMlError(null);
+    try {
+      const features = {
+        season: 3,
+        yr: 1,
+        mnth: 8,
+        hr: 17,
+        holiday: 0,
+        weekday: 3,
+        workingday: 1,
+        weathersit: 1,
+        temp: 0.72,
+        atemp: 0.66,
+        hum: 0.48,
+        windspeed: 0.19,
+      };
+      const res = await dashboardService.predictBikeDemand(latestMlRun.run_id, features);
+      setPredResult(res);
+    } catch (err) {
+      setMlError(err?.response?.data?.detail || "Prediction inference failed.");
+    }
   };
 
   const provenanceEvents = result?.provenance_events || [];
@@ -192,6 +273,33 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete }) {
                   outline: "none",
                 }}
               />
+            </div>
+
+            <div>
+              <label style={{ display: "block", fontSize: "13px", fontWeight: 600, marginBottom: "6px" }}>
+                Dataset Context (Optional — Enables Controlled Pandas Analytics Tool)
+              </label>
+              <select
+                value={selectedDatasetId}
+                onChange={(e) => setSelectedDatasetId(e.target.value)}
+                style={{
+                  width: "100%",
+                  padding: "11px 14px",
+                  borderRadius: "8px",
+                  border: "1px solid var(--border)",
+                  background: "var(--panel-soft)",
+                  color: "var(--text)",
+                  fontSize: "13px",
+                  outline: "none",
+                }}
+              >
+                <option value="">None (Standard Knowledge Lookup Tool Only)</option>
+                {datasets.map((ds) => (
+                  <option key={ds.dataset_id} value={ds.dataset_id}>
+                    {ds.dataset_name} [{ds.verification_status}] ({ds.filename})
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div>
@@ -311,6 +419,32 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete }) {
                 }
               >
                 Hash Chain Integrity
+              </button>
+              <button
+                type="button"
+                className="button button-secondary"
+                style={{ fontSize: "12px", padding: "6px 12px" }}
+                onClick={() =>
+                  handlePreloadPrompt(
+                    "Bike Sharing Total & Seasonal Demand",
+                    "What is the total number of bike rentals, which season has the highest bike rental demand, and how do casual and registered users compare?"
+                  )
+                }
+              >
+                Bike Demand &amp; Seasons
+              </button>
+              <button
+                type="button"
+                className="button button-secondary"
+                style={{ fontSize: "12px", padding: "6px 12px" }}
+                onClick={() =>
+                  handlePreloadPrompt(
+                    "Bike Weather, Peak Hours & Temperature",
+                    "How does weather affect bike rentals, which hours show higher rental demand, and what patterns exist between temperature and bike rentals?"
+                  )
+                }
+              >
+                Weather, Peak Hours &amp; Temp
               </button>
             </div>
           </div>
@@ -538,6 +672,26 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete }) {
                 </div>
               </div>
 
+              {result.dataset_id && (
+                <div
+                  style={{
+                    padding: "10px 12px",
+                    background: "rgba(6, 182, 212, 0.08)",
+                    borderRadius: "7px",
+                    border: "1px solid rgba(6, 182, 212, 0.28)",
+                    fontSize: "11.5px",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px", fontWeight: 650, color: "#06b6d4" }}>
+                    <Database size={13} />
+                    <span>Dataset Bound: {result.dataset_id}</span>
+                  </div>
+                  <div style={{ fontFamily: "monospace", color: "var(--muted)", marginTop: "3px", wordBreak: "break-all" }}>
+                    SHA-256: {result.dataset_hash} · Tools: {(result.tools_used || []).join(", ")}
+                  </div>
+                </div>
+              )}
+
               {/* Action buttons */}
               <div style={{ display: "flex", gap: "8px", marginTop: "4px" }}>
                 <button
@@ -606,6 +760,81 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete }) {
             </div>
           )}
         </div>
+      </div>
+
+      {/* Optional Reproducible ML Experiment Section (Explicitly Separate from Gemini) */}
+      <div className="panel" style={{ marginTop: "24px", padding: "22px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "14px", marginBottom: "14px" }}>
+          <div>
+            <span className="badge" style={{ background: "rgba(168, 85, 247, 0.14)", color: "#a855f7", border: "none" }}>
+              Optional ML Provenance Experiment · Separate From Gemini Agent
+            </span>
+            <h3 style={{ margin: "6px 0 4px", display: "flex", alignItems: "center", gap: "8px" }}>
+              <BarChart3 size={18} style={{ color: "#a855f7" }} />
+              <span>Reproducible Random Forest Bike Demand Regressor</span>
+            </h3>
+            <p style={{ margin: 0, fontSize: "12.5px", color: "var(--muted)", maxWidth: 760 }}>
+              ProofMesh itself is a provenance &amp; trust framework, not an ML model that requires training. This optional experiment demonstrates how dataset SHA-256 hashes, leakage prevention (dropping <code>casual</code>, <code>registered</code>, <code>instant</code>, <code>dteday</code>), and evaluation metrics (MAE, RMSE, R²) are provenance-tracked in PostgreSQL &amp; Neo4j.
+            </p>
+          </div>
+          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="button button-primary"
+              disabled={mlTraining}
+              onClick={handleTrainMlBaseline}
+            >
+              <Cpu size={15} />
+              <span>{mlTraining ? "Training Random Forest..." : "Train RandomForestRegressor"}</span>
+            </button>
+            {latestMlRun && (
+              <button type="button" className="button button-secondary" onClick={handleRunSamplePrediction}>
+                <Play size={14} />
+                <span>Run Sample Inference</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {mlError && <div className="error-banner" style={{ marginBottom: "12px" }}>{mlError}</div>}
+
+        {latestMlRun ? (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px", fontSize: "12px" }}>
+            <div style={{ padding: "12px", background: "var(--panel-soft)", borderRadius: "8px" }}>
+              <div style={{ color: "var(--muted)", fontSize: "11px" }}>Evaluation Metrics (Test Split {latestMlRun.test_rows} rows)</div>
+              <div style={{ fontWeight: 700, fontSize: "14px", marginTop: "4px" }}>
+                MAE: {latestMlRun.metrics?.mae} · RMSE: {latestMlRun.metrics?.rmse} · R²: {latestMlRun.metrics?.r2}
+              </div>
+              <div style={{ color: "var(--muted)", marginTop: "4px", fontSize: "11px" }}>
+                random_state={latestMlRun.hyperparameters?.random_state} · n_estimators={latestMlRun.hyperparameters?.n_estimators}
+              </div>
+            </div>
+            <div style={{ padding: "12px", background: "var(--panel-soft)", borderRadius: "8px" }}>
+              <div style={{ color: "var(--muted)", fontSize: "11px" }}>Training Dataset Provenance</div>
+              <div style={{ fontWeight: 650, marginTop: "4px" }}>
+                {latestMlRun.dataset_id} ({latestMlRun.model_version})
+              </div>
+              <div style={{ fontFamily: "monospace", fontSize: "10.5px", color: "var(--muted)", marginTop: "3px", wordBreak: "break-all" }}>
+                SHA-256: {latestMlRun.dataset_sha256}
+              </div>
+            </div>
+            <div style={{ padding: "12px", background: "var(--panel-soft)", borderRadius: "8px" }}>
+              <div style={{ color: "var(--muted)", fontSize: "11px" }}>Leakage Guard &amp; Features ({mlRuns.length} runs saved)</div>
+              <div style={{ marginTop: "4px" }}>
+                Dropped: <code>{(latestMlRun.dropped_leakage_columns || []).join(", ")}</code>
+              </div>
+              {predResult && (
+                <div style={{ marginTop: "6px", color: "#10b981", fontWeight: 650 }}>
+                  Live Inference (5 PM Clear Summer): {predResult.predicted_cnt} predicted rentals ({predResult.prediction_id})
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <p style={{ margin: 0, fontSize: "12px", color: "var(--muted)" }}>
+            Import the UCI Bike Sharing Dataset (`hour.csv`) first, then click &quot;Train RandomForestRegressor&quot; to record a reproducible ML provenance run.
+          </p>
+        )}
       </div>
     </div>
   );

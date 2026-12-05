@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from auth.models import Workflow, Report
+from auth.models import DatasetRecord, Report, Workflow
 from auth.db_session import get_db_session
 from auth.security import get_current_user
 from provenance_logger import ProvenanceLogger
@@ -49,6 +49,7 @@ class WorkflowRunRequest(BaseModel):
     workflow_name: str = Field(min_length=1, max_length=150)
     task_description: str = Field(min_length=3, max_length=2000)
     model_name: Optional[str] = Field(default=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"))
+    dataset_id: Optional[str] = Field(default=None, max_length=64)
 
 
 @router.post("/run", status_code=status.HTTP_201_CREATED)
@@ -100,6 +101,31 @@ def execute_workflow(
     error_msg = None
     execution_status = "completed"
     neo4j_status = "not_attempted"
+    dataset_context: Optional[dict] = None
+    tools_used: List[str] = []
+
+    # Resolve optional dataset context (explicit dataset_id or Bike Sharing keyword auto-match)
+    with get_db_session() as session:
+        if request.dataset_id:
+            ds_rec = session.query(DatasetRecord).filter(DatasetRecord.dataset_id == request.dataset_id).first()
+            if not ds_rec:
+                raise HTTPException(status_code=404, detail=f"Dataset '{request.dataset_id}' not found.")
+            if ds_rec.user_id != user_id and current_user["role"] != "admin":
+                raise HTTPException(status_code=403, detail="Access denied to selected dataset.")
+            dataset_context = ds_rec.to_dict()
+        else:
+            desc_lower = request.task_description.lower()
+            if any(kw in desc_lower for kw in ("bike", "rental", "casual", "registered", "hour.csv", "day.csv", "season", "uci")):
+                ds_query = session.query(DatasetRecord)
+                if current_user["role"] != "admin":
+                    ds_query = ds_query.filter(DatasetRecord.user_id == user_id)
+                ds_rec = (
+                    ds_query.filter(DatasetRecord.filename == "hour.csv", DatasetRecord.is_integrity_compromised == False)
+                    .order_by(DatasetRecord.created_at.desc())
+                    .first()
+                ) or ds_query.order_by(DatasetRecord.created_at.desc()).first()
+                if ds_rec:
+                    dataset_context = ds_rec.to_dict()
 
     try:
         # 2. Configure model & tool execution
@@ -116,6 +142,7 @@ def execute_workflow(
                 "integration": "LangChain",
                 "workflow_id": workflow_id,
                 "operator": current_user["username"],
+                "dataset_id": dataset_context["dataset_id"] if dataset_context else None,
             },
         )
 
@@ -127,33 +154,90 @@ def execute_workflow(
                 "model": model_name if api_key else "deterministic-fallback",
                 "provider": provider_name,
                 "workflow_id": workflow_id,
+                "dataset_id": dataset_context["dataset_id"] if dataset_context else None,
             },
         )
 
-        # Execute Tool (knowledge_lookup)
-        from agent_workflow import knowledge_lookup
-        topic = "provenance"
-        for kw in ["provenance", "ai agent", "trustworthy ai"]:
-            if kw in request.task_description.lower():
-                topic = kw
-                break
+        # Execute Controlled Tool(s)
+        if dataset_context and Path(dataset_context["storage_path"]).exists():
+            from dataset_tools import dataset_analysis_tool
 
-        evidence_text = knowledge_lookup.invoke(
-            {"topic": topic},
-            config={"callbacks": [logger]},
-        )
+            tools_used.append("dataset_analysis_tool")
+            logger._record_event(
+                event_type="DATASET_USED",
+                input_data={
+                    "dataset_id": dataset_context["dataset_id"],
+                    "filename": dataset_context["filename"],
+                },
+                output_data=dataset_context["sha256_hash"],
+                tool="dataset_analysis_tool",
+                metadata={
+                    "dataset_id": dataset_context["dataset_id"],
+                    "dataset_name": dataset_context["dataset_name"],
+                    "dataset_hash": dataset_context["sha256_hash"],
+                    "dataset_source": dataset_context.get("source_url") or dataset_context.get("source_platform"),
+                    "verification_status": dataset_context["verification_status"],
+                    "is_integrity_compromised": dataset_context["is_integrity_compromised"],
+                    "workflow_id": workflow_id,
+                },
+            )
 
-        logger._record_event(
-            event_type="EVIDENCE_CAPTURED",
-            input_data={"topic": topic},
-            output_data=evidence_text,
-            tool="knowledge_lookup",
-            metadata={
-                "source": "Controlled ProofMesh Knowledge Base",
-                "status": "CAPTURED",
-                "workflow_id": workflow_id,
-            },
-        )
+            raw_stats_json = dataset_analysis_tool.invoke(
+                {
+                    "storage_path": dataset_context["storage_path"],
+                    "question": request.task_description,
+                },
+                config={"callbacks": [logger]},
+            )
+            stats_parsed = json.loads(raw_stats_json)
+            evidence_text = stats_parsed.get("summary_text") or raw_stats_json[:600]
+
+            logger._record_event(
+                event_type="EVIDENCE_CAPTURED",
+                input_data={"dataset_id": dataset_context["dataset_id"], "question": request.task_description},
+                output_data=stats_parsed,
+                tool="dataset_analysis_tool",
+                metadata={
+                    "source": dataset_context.get("source_url") or dataset_context.get("source_platform") or "ProofMesh Dataset Storage",
+                    "dataset_id": dataset_context["dataset_id"],
+                    "dataset_hash": dataset_context["sha256_hash"],
+                    "verification_status": dataset_context["verification_status"],
+                    "status": "CAPTURED",
+                    "workflow_id": workflow_id,
+                },
+            )
+            llm_context_block = (
+                f"Dataset: {dataset_context['dataset_name']} (ID: {dataset_context['dataset_id']}, "
+                f"SHA-256: {dataset_context['sha256_hash']}, Verification: {dataset_context['verification_status']})\n"
+                f"Computed Pandas Evidence (DO NOT invent numbers; cite only computed values):\n{raw_stats_json}"
+            )
+        else:
+            from agent_workflow import knowledge_lookup
+
+            tools_used.append("knowledge_lookup")
+            topic = "provenance"
+            for kw in ["provenance", "ai agent", "trustworthy ai"]:
+                if kw in request.task_description.lower():
+                    topic = kw
+                    break
+
+            evidence_text = knowledge_lookup.invoke(
+                {"topic": topic},
+                config={"callbacks": [logger]},
+            )
+
+            logger._record_event(
+                event_type="EVIDENCE_CAPTURED",
+                input_data={"topic": topic},
+                output_data=evidence_text,
+                tool="knowledge_lookup",
+                metadata={
+                    "source": "Controlled ProofMesh Knowledge Base",
+                    "status": "CAPTURED",
+                    "workflow_id": workflow_id,
+                },
+            )
+            llm_context_block = f"Context Evidence: {evidence_text}"
 
         # 3. Call Gemini Model if key present
         if api_key:
@@ -168,9 +252,9 @@ def execute_workflow(
                 **thinking_kwargs,
             )
             prompt = (
-                f"Context Evidence: {evidence_text}\n\n"
+                f"{llm_context_block}\n\n"
                 f"Task: {request.task_description}\n"
-                "Please provide a concise, factual answer under 100 words."
+                "Please provide a concise, factual answer using only the verified evidence above."
             )
             response = llm.invoke([HumanMessage(content=prompt)])
             output_text = extract_text(response)
@@ -178,7 +262,7 @@ def execute_workflow(
             # Fallback if API key not supplied in environment
             output_text = (
                 f"[ProofMesh Autonomous Agent Result]: Processed request '{request.task_description}'. "
-                f"Evidence derived from controlled knowledge base: '{evidence_text}'."
+                f"Computed evidence: {evidence_text}"
             )
 
         # Record LLM Response Event
@@ -190,23 +274,34 @@ def execute_workflow(
                 "model": model_name,
                 "status": "SUCCESS",
                 "workflow_id": workflow_id,
+                "dataset_id": dataset_context["dataset_id"] if dataset_context else None,
             },
         )
 
         # Record Intermediate & Final Decisions
+        primary_tool = tools_used[0] if tools_used else "knowledge_lookup"
         logger._record_event(
             event_type="INTERMEDIATE_DECISION",
             input_data={"evidence": evidence_text},
-            output_data="Evaluated evidence and model output against provenance rules.",
-            tool="knowledge_lookup",
-            metadata={"stage": "Validation", "workflow_id": workflow_id},
+            output_data="Evaluated controlled tool evidence and model output against provenance rules.",
+            tool=primary_tool,
+            metadata={
+                "stage": "Validation",
+                "workflow_id": workflow_id,
+                "dataset_id": dataset_context["dataset_id"] if dataset_context else None,
+            },
         )
 
         logger._record_event(
             event_type="DECISION",
             input_data={"request": request.task_description},
             output_data=f"Final outcome verified and approved for workflow {workflow_id}.",
-            metadata={"status": "RECORDED", "workflow_id": workflow_id},
+            metadata={
+                "status": "RECORDED",
+                "workflow_id": workflow_id,
+                "dataset_id": dataset_context["dataset_id"] if dataset_context else None,
+                "dataset_hash": dataset_context["sha256_hash"] if dataset_context else None,
+            },
         )
 
         # 4. Update SHA-256 hash chain
@@ -217,12 +312,30 @@ def execute_workflow(
 
         # 5. Attempt Neo4j persistence
         neo4j_status = "connected"
+        loader = None
         try:
             from neo4j_loader import Neo4jProvenanceLoader
             loader = Neo4jProvenanceLoader()
-            loader.run()
+            loader.verify_connection()
+            loader.ensure_constraints()
+            loader.process_events(loader.load_events())
+            if dataset_context:
+                loader.link_dataset_workflow_decision(
+                    dataset_id=dataset_context["dataset_id"],
+                    workflow_id=workflow_id,
+                    workflow_name=request.workflow_name.strip(),
+                    tool_id=primary_tool,
+                    evidence_summary=evidence_text,
+                    decision_summary=output_text[:250],
+                )
         except Exception as neo_err:
             neo4j_status = f"offline ({str(neo_err)})"
+        finally:
+            if loader is not None:
+                try:
+                    loader.close()
+                except Exception:
+                    pass
 
     except Exception as e:
         execution_status = "failed"
@@ -276,6 +389,14 @@ def execute_workflow(
         "completed_at": str(completed_at),
         "execution_duration_seconds": round(duration, 2),
         "model": request.model_name,
+        "tools_used": tools_used,
+        "dataset_id": dataset_context["dataset_id"] if dataset_context else None,
+        "dataset_hash": dataset_context["sha256_hash"] if dataset_context else None,
+        "dataset_source": (
+            dataset_context.get("source_url") or dataset_context.get("source_platform")
+            if dataset_context
+            else None
+        ),
         "evidence_captured": evidence_text,
         "agent_output": output_text,
         "neo4j_status": neo4j_status,
@@ -298,6 +419,16 @@ def execute_workflow(
                 "output": output_text,
                 "evidence": evidence_text,
                 "events_count": len(logger.events),
+                "tools_used": tools_used,
+                "model_name": request.model_name,
+                "dataset_id": dataset_context["dataset_id"] if dataset_context else None,
+                "dataset_name": dataset_context["dataset_name"] if dataset_context else None,
+                "dataset_hash": dataset_context["sha256_hash"] if dataset_context else None,
+                "dataset_source": (
+                    dataset_context.get("source_url") or dataset_context.get("source_platform")
+                    if dataset_context
+                    else None
+                ),
             })
 
         # Insert Report record
@@ -326,6 +457,14 @@ def execute_workflow(
         "report_id": report_id,
         "error": error_msg,
         "neo4j_status": neo4j_status,
+        "tools_used": tools_used,
+        "dataset_id": dataset_context["dataset_id"] if dataset_context else None,
+        "dataset_hash": dataset_context["sha256_hash"] if dataset_context else None,
+        "dataset_source": (
+            dataset_context.get("source_url") or dataset_context.get("source_platform")
+            if dataset_context
+            else None
+        ),
     }
 
 

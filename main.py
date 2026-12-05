@@ -17,6 +17,8 @@ from routers.workflows import router as workflows_router
 from routers.uploads import router as uploads_router
 from routers.reports import router as reports_router
 from routers.datasets import router as datasets_router
+from routers.provenance_analyzer import router as analyzer_router
+from routers.ml import router as ml_router
 
 
 # ============================================================
@@ -101,6 +103,8 @@ app.include_router(workflows_router)
 app.include_router(uploads_router)
 app.include_router(reports_router)
 app.include_router(datasets_router)
+app.include_router(analyzer_router)
+app.include_router(ml_router)
 
 
 # ============================================================
@@ -174,6 +178,11 @@ def get_node_id(node):
         "dataset_id",
         "workflow_id",
         "evidence_id",
+        "file_id",
+        "hash_id",
+        "run_id",
+        "model_version_id",
+        "prediction_id",
         "model_name",
         "request_id",
         "event_id",
@@ -343,8 +352,12 @@ def get_workflow_graph():
         finally:
             driver.close()
 
-    # Build graph dynamically from recorded provenance_logs.json if Neo4j is offline or empty
+    # Build graph dynamically from recorded provenance_logs.json + DB if Neo4j is offline or empty
+    from impact_analysis import build_graph_from_database
     local_nodes, local_edges = build_graph_from_provenance_log()
+    db_nodes, db_edges = build_graph_from_database()
+    local_nodes.update(db_nodes)
+    local_edges = local_edges + db_edges
     if local_nodes:
         formatted_nodes = []
         for raw_key, nd in local_nodes.items():
@@ -357,6 +370,11 @@ def get_workflow_graph():
                 or props.get("decision_id")
                 or props.get("dataset_id")
                 or props.get("workflow_id")
+                or props.get("file_id")
+                or props.get("hash_id")
+                or props.get("run_id")
+                or props.get("model_version_id")
+                or props.get("prediction_id")
                 or raw_key
             )
             formatted_nodes.append({
@@ -375,6 +393,11 @@ def get_workflow_graph():
                 or props.get("decision_id")
                 or props.get("dataset_id")
                 or props.get("workflow_id")
+                or props.get("file_id")
+                or props.get("hash_id")
+                or props.get("run_id")
+                or props.get("model_version_id")
+                or props.get("prediction_id")
                 or raw_k
             )
 
@@ -546,7 +569,10 @@ def get_impact_analysis(
             "Agent",
             "Tool",
             "DataSource",
-            "Decision"
+            "Decision",
+            "Dataset",
+            "TrainingRun",
+            "ModelVersion",
         ]
 
         if node_type not in allowed_types:
@@ -555,18 +581,30 @@ def get_impact_analysis(
                 status_code=400,
                 detail=(
                     "Invalid node_type. Use Agent, Tool, "
-                    "DataSource, or Decision."
+                    "DataSource, Dataset, TrainingRun, ModelVersion, or Decision."
                 )
             )
 
-        # Run impact analysis with Neo4j driver or fallback provenance traversal
-        report = analyze(
-            driver=driver,
-            node_type=node_type,
-            node_id=node_id,
-            unreliable=unreliable,
-            check_integrity=check_integrity
-        )
+        # Run impact analysis with Neo4j driver, falling back to local DB/ledger graph if node is missing in Neo4j
+        try:
+            report = analyze(
+                driver=driver,
+                node_type=node_type,
+                node_id=node_id,
+                unreliable=unreliable,
+                check_integrity=check_integrity
+            )
+        except ValueError:
+            if driver is not None:
+                report = analyze(
+                    driver=None,
+                    node_type=node_type,
+                    node_id=node_id,
+                    unreliable=unreliable,
+                    check_integrity=check_integrity
+                )
+            else:
+                raise
 
         return report
 

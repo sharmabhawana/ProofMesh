@@ -499,6 +499,181 @@ def assess_trust():
     return report
 
 
+def assess_dataset_trust(dataset_dict: dict, dependent_workflows: list | None = None) -> dict:
+    """
+    Evidence-based dataset trust assessment grounded in six documented factors:
+    1. Integrity verification result (0.30)
+    2. Source identification evidence (0.20)
+    3. Publisher & license metadata availability (0.15)
+    4. Version information (0.10)
+    5. Provenance completeness (0.15)
+    6. Independent evidence availability (0.10)
+
+    Explicitly distinguishes source identification, source declaration, independent
+    observation, hash matching, hash mismatching, and unknown authenticity.
+    """
+    dependent_workflows = dependent_workflows or []
+    status = str(dataset_dict.get("verification_status") or "SOURCE_NOT_PROVIDED").upper()
+    compromised = bool(dataset_dict.get("is_integrity_compromised")) or status == "HASH_MISMATCH"
+
+    source_url = dataset_dict.get("source_url")
+    declared_origin = dataset_dict.get("declared_origin")
+    publisher = dataset_dict.get("publisher")
+    license_val = dataset_dict.get("license")
+    doi_val = dataset_dict.get("doi")
+    version_val = dataset_dict.get("version")
+    observed = dataset_dict.get("observed_evidence") or {}
+
+    # Distinction flags (Section 9 requirement)
+    source_identified = bool(source_url or declared_origin)
+    source_declared = bool(declared_origin or source_url)
+    source_independently_observed = bool(observed.get("byte_comparison_performed")) and status in (
+        "HASH_MATCH",
+        "HASH_MISMATCH",
+    )
+    content_hash_matched = status == "HASH_MATCH"
+    content_hash_mismatched = status == "HASH_MISMATCH" or compromised
+    source_authenticity_unknown = status in (
+        "SOURCE_NOT_PROVIDED",
+        "SOURCE_UNVERIFIED",
+        "SOURCE_UNAVAILABLE",
+    )
+
+    # Factor scores (0..100)
+    if content_hash_mismatched:
+        integrity_score = 0
+    elif content_hash_matched:
+        integrity_score = 100
+    else:
+        integrity_score = 50
+
+    if source_url and source_independently_observed:
+        source_score = 100
+    elif source_url:
+        source_score = 80
+    elif declared_origin:
+        source_score = 55
+    else:
+        source_score = 15
+
+    has_pub = bool(publisher and publisher != "User Upload")
+    has_lic = bool(license_val and license_val != "Not Specified")
+    if has_pub and (has_lic or doi_val):
+        publisher_score = 100
+    elif has_pub or has_lic:
+        publisher_score = 60
+    else:
+        publisher_score = 20
+
+    version_score = 100 if version_val else 30
+
+    completeness_checks = [
+        bool(dataset_dict.get("sha256_hash")),
+        bool(dataset_dict.get("filename")),
+        dataset_dict.get("row_count") is not None,
+        dataset_dict.get("column_count") is not None,
+        bool(dataset_dict.get("retrieval_timestamp") or dataset_dict.get("hash_generated_at")),
+    ]
+    completeness_score = round(100 * sum(1 for c in completeness_checks if c) / len(completeness_checks))
+
+    if source_independently_observed:
+        evidence_score = 100
+    elif dataset_dict.get("sha256_hash"):
+        evidence_score = 50
+    else:
+        evidence_score = 0
+
+    weights = {
+        "integrity_verification": 0.30,
+        "source_identification": 0.20,
+        "publisher_metadata": 0.15,
+        "version_information": 0.10,
+        "provenance_completeness": 0.15,
+        "evidence_availability": 0.10,
+    }
+
+    raw_weighted = (
+        weights["integrity_verification"] * integrity_score
+        + weights["source_identification"] * source_score
+        + weights["publisher_metadata"] * publisher_score
+        + weights["version_information"] * version_score
+        + weights["provenance_completeness"] * completeness_score
+        + weights["evidence_availability"] * evidence_score
+    )
+
+    if content_hash_mismatched:
+        final_score = round(min(raw_weighted, 35.0), 2)
+        confidence_level = "Low (Integrity Compromised)"
+    elif source_authenticity_unknown:
+        final_score = round(min(raw_weighted, 69.0), 2)
+        confidence_level = "Moderate (Source Unverified)" if final_score >= 55 else "Low"
+    elif raw_weighted >= 80:
+        final_score = round(raw_weighted, 2)
+        confidence_level = "High"
+    elif raw_weighted >= 60:
+        final_score = round(raw_weighted, 2)
+        confidence_level = "Moderate"
+    else:
+        final_score = round(raw_weighted, 2)
+        confidence_level = "Low"
+
+    flagged_workflows = []
+    if content_hash_mismatched:
+        for wf in dependent_workflows:
+            flagged_workflows.append({
+                "workflow_id": wf.get("workflow_id"),
+                "workflow_name": wf.get("workflow_name"),
+                "review_status": "FLAGGED_FOR_REVIEW",
+                "reason": (
+                    "This workflow consumed a dataset whose SHA-256 verification resulted in "
+                    "HASH_MISMATCH. Downstream AI output integrity requires human review."
+                ),
+            })
+
+    deductions = []
+    if content_hash_mismatched:
+        deductions.append("Dataset SHA-256 mismatched against its reference snapshot (HASH_MISMATCH).")
+    if not source_url:
+        deductions.append("No retrievable source URL provided; remote byte verification could not be performed.")
+    if source_authenticity_unknown and not content_hash_mismatched:
+        deductions.append(f"Origin authenticity could not be independently confirmed ({status}).")
+    if not has_pub or not has_lic:
+        deductions.append("Publisher, DOI, or license metadata is incomplete.")
+
+    return {
+        "dataset_id": dataset_dict.get("dataset_id"),
+        "dataset_name": dataset_dict.get("dataset_name"),
+        "confidence_index": final_score,
+        "trust_category": confidence_level,
+        "verification_status": status,
+        "formula": "T_dataset = 0.30*Integrity + 0.20*SourceID + 0.15*Publisher + 0.10*Version + 0.15*Completeness + 0.10*Evidence (capped at 35 on HASH_MISMATCH)",
+        "weights": weights,
+        "factors": {
+            "integrity_verification": {"score": integrity_score, "status": status},
+            "source_identification": {"score": source_score, "source_url": source_url},
+            "publisher_metadata": {"score": publisher_score, "publisher": publisher, "license": license_val, "doi": doi_val},
+            "version_information": {"score": version_score, "version": version_val},
+            "provenance_completeness": {"score": completeness_score},
+            "evidence_availability": {"score": evidence_score, "independently_observed": source_independently_observed},
+        },
+        "evidence_distinctions": {
+            "source_identified": source_identified,
+            "source_declared": source_declared,
+            "source_independently_observed": source_independently_observed,
+            "content_hash_matched": content_hash_matched,
+            "content_hash_mismatched": content_hash_mismatched,
+            "source_authenticity_unknown": source_authenticity_unknown,
+        },
+        "deduction_reasons": deductions,
+        "flagged_dependent_workflows": flagged_workflows,
+        "limitations": [
+            "This index is a documented heuristic summarizing observed provenance evidence, not an objective probability of truth.",
+            "A SHA-256 match establishes byte-for-byte equality against the compared reference, not cryptographic publisher identity.",
+            "Declared metadata (such as user-supplied publisher or license strings) is trusted only when corroborated by independent retrieval.",
+        ],
+    }
+
+
 # ============================================================
 # 8. EXECUTION ENTRY POINT
 # ============================================================

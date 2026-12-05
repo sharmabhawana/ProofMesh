@@ -1,0 +1,713 @@
+import { useState, useEffect } from "react";
+import {
+  FileSearch,
+  UploadCloud,
+  Globe,
+  GitCompare,
+  ShieldCheck,
+  AlertTriangle,
+  CheckCircle2,
+  Database,
+  Play,
+  Network,
+  FileText,
+  Download,
+  RefreshCw,
+  Info,
+} from "lucide-react";
+import dashboardService from "../services/dashboardService";
+
+const STATUS_STYLE = {
+  HASH_MATCH: { bg: "rgba(16, 185, 129, 0.14)", color: "#10b981", border: "rgba(16, 185, 129, 0.3)" },
+  HASH_MISMATCH: { bg: "rgba(239, 68, 68, 0.14)", color: "#ef4444", border: "rgba(239, 68, 68, 0.3)" },
+  SOURCE_UNAVAILABLE: { bg: "rgba(245, 158, 11, 0.14)", color: "#f59e0b", border: "rgba(245, 158, 11, 0.3)" },
+  SOURCE_NOT_PROVIDED: { bg: "rgba(148, 163, 184, 0.14)", color: "#94a3b8", border: "rgba(148, 163, 184, 0.3)" },
+  SOURCE_UNVERIFIED: { bg: "rgba(245, 158, 11, 0.14)", color: "#f59e0b", border: "rgba(245, 158, 11, 0.3)" },
+  ANALYSIS_FAILED: { bg: "rgba(239, 68, 68, 0.14)", color: "#ef4444", border: "rgba(239, 68, 68, 0.3)" },
+};
+
+export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, onRunWorkflowWithDataset }) {
+  const [uciMeta, setUciMeta] = useState(null);
+  const [datasets, setDatasets] = useState([]);
+  const [activeResult, setActiveResult] = useState(null);
+  const [inputTab, setInputTab] = useState("upload"); // "upload" | "url" | "compare_url"
+
+  // Form states
+  const [file, setFile] = useState(null);
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [datasetName, setDatasetName] = useState("");
+  const [declaredOrigin, setDeclaredOrigin] = useState("");
+  const [publisher, setPublisher] = useState("");
+  const [licenseStr, setLicenseStr] = useState("");
+  const [versionStr, setVersionStr] = useState("");
+  const [targetFile, setTargetFile] = useState("");
+
+  // Compare two stored datasets
+  const [cmpA, setCmpA] = useState("");
+  const [cmpB, setCmpB] = useState("");
+  const [cmpResult, setCmpResult] = useState(null);
+
+  const [busyAction, setBusyAction] = useState(null);
+  const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
+
+  const refreshDatasets = async () => {
+    try {
+      const list = await dashboardService.getAnalyzedDatasets();
+      setDatasets(list);
+      if (list.length >= 2) {
+        setCmpA((prev) => prev || list[0].dataset_id);
+        setCmpB((prev) => prev || list[1].dataset_id);
+      }
+    } catch (err) {
+      console.error("Failed to fetch analyzed datasets:", err);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    Promise.allSettled([dashboardService.getUciMetadata(), dashboardService.getAnalyzedDatasets()]).then(
+      ([metaRes, dsRes]) => {
+        if (!active) return;
+        if (metaRes.status === "fulfilled") setUciMeta(metaRes.value);
+        if (dsRes.status === "fulfilled") {
+          const list = dsRes.value || [];
+          setDatasets(list);
+          if (list.length > 0) setActiveResult(list[0]);
+          if (list.length >= 2) {
+            setCmpA(list[0].dataset_id);
+            setCmpB(list[1].dataset_id);
+          }
+        }
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleImportUci = async (targetCsv) => {
+    setBusyAction(`uci_${targetCsv}`);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await dashboardService.importUciBenchmark(targetCsv);
+      setActiveResult(res);
+      setNotice(`Imported official UCI Bike Sharing (${targetCsv}) with SHA-256: ${res.sha256_hash.slice(0, 16)}...`);
+      await refreshDatasets();
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Failed to import UCI Bike Sharing Dataset.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSubmitAnalysis = async (e) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+
+    if (inputTab === "upload" && !file) {
+      setError("Select a CSV, JSON, JSONL, TXT, or ZIP dataset file (max 25 MB).");
+      return;
+    }
+    if (inputTab === "url" && !sourceUrl.trim()) {
+      setError("Enter a public HTTP/HTTPS dataset URL.");
+      return;
+    }
+    if (inputTab === "compare_url" && (!file || !sourceUrl.trim())) {
+      setError("Select a local dataset file AND enter its original source URL for SHA-256 comparison.");
+      return;
+    }
+
+    setBusyAction("analyze");
+    try {
+      let res;
+      if (inputTab === "upload") {
+        res = await dashboardService.analyzerUploadFile(file, {
+          dataset_name: datasetName,
+          declared_origin: declaredOrigin,
+          publisher,
+          license: licenseStr,
+          version: versionStr,
+          target_file: targetFile,
+        });
+      } else if (inputTab === "url") {
+        res = await dashboardService.analyzerFetchUrl({
+          source_url: sourceUrl.trim(),
+          dataset_name: datasetName || undefined,
+          declared_origin: declaredOrigin || undefined,
+          publisher: publisher || undefined,
+          license: licenseStr || undefined,
+          version: versionStr || undefined,
+          target_file: targetFile || undefined,
+        });
+      } else {
+        res = await dashboardService.analyzerVerifyFileWithUrl(file, {
+          source_url: sourceUrl.trim(),
+          dataset_name: datasetName,
+          declared_origin: declaredOrigin,
+          publisher,
+          license: licenseStr,
+          version: versionStr,
+          target_file: targetFile,
+        });
+      }
+      setActiveResult(res);
+      setNotice(`Analysis complete: ${res.verification_status} (${res.filename})`);
+      setFile(null);
+      await refreshDatasets();
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Dataset analysis failed.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleTamperDemo = async () => {
+    setBusyAction("tamper");
+    setError(null);
+    setNotice(null);
+    try {
+      const targetId = activeResult && !activeResult.is_integrity_compromised ? activeResult.dataset_id : undefined;
+      const res = await dashboardService.runTamperExperiment({ dataset_id: targetId, row_index: 0, target_column: "cnt", delta: 500 });
+      setActiveResult(res);
+      setNotice(
+        `Tamper demo executed: ${res.verification_status}. ${res.change_description || "Modified copy hash differs from trusted original."}`
+      );
+      await refreshDatasets();
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Unable to run tampering demonstration. Import hour.csv first.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCompareDatasets = async () => {
+    if (!cmpA || !cmpB) return;
+    setBusyAction("compare");
+    setError(null);
+    try {
+      const res = await dashboardService.compareAnalyzedDatasets(cmpA, cmpB);
+      setCmpResult(res);
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Comparison failed.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleGenerateManifest = async (datasetId) => {
+    setBusyAction("manifest");
+    setError(null);
+    try {
+      const res = await dashboardService.generateProvenanceManifest({ dataset_id: datasetId, format: "both" });
+      const count = res?.generated_reports?.length || 0;
+      setNotice(`Generated ${count} Provenance Manifest reports (PDF & JSON). Open the Reports tab to download.`);
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Failed to generate Provenance Manifest.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const statusMeta = STATUS_STYLE[activeResult?.verification_status] || STATUS_STYLE.SOURCE_UNVERIFIED;
+  const bench = uciMeta?.benchmark;
+
+  return (
+    <div className="page" style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+      <div className="page-header">
+        <div>
+          <span className="badge">Universal Data Provenance Analyzer</span>
+          <h2>Dataset Ingestion, Traceability &amp; SHA-256 Verification</h2>
+          <p>
+            Analyze datasets via local upload, online URL, or file-vs-source comparison. Strictly separates user-declared metadata from independently observed cryptographic evidence.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="button button-secondary"
+          onClick={refreshDatasets}
+          style={{ height: "38px" }}
+        >
+          <RefreshCw size={15} />
+          <span>Refresh Registry</span>
+        </button>
+      </div>
+
+      {/* Fixed UCI Benchmark Banner */}
+      <div className="panel" style={{ padding: "20px", border: "1px solid var(--border)" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "16px", flexWrap: "wrap" }}>
+          <div style={{ maxWidth: 680 }}>
+            <div className="eyebrow">OFFICIAL BENCHMARK DATASET · UCI ML REPOSITORY</div>
+            <h3 style={{ margin: "4px 0 6px" }}>
+              {bench?.dataset_name || "Bike Sharing Dataset"} (DOI: {bench?.doi || "10.24432/C5W894"})
+            </h3>
+            <p style={{ fontSize: "12.5px", color: "var(--muted)", margin: "0 0 8px", lineHeight: 1.5 }}>
+              Contributor: <strong>{bench?.contributor || "Hadi Fanaee-T"}</strong> · License:{" "}
+              <strong>{bench?.license || "CC BY 4.0"}</strong> · Primary: <code>hour.csv</code> · Comparison:{" "}
+              <code>day.csv</code>
+            </p>
+            <p style={{ fontSize: "11.5px", color: "var(--muted)", margin: 0 }}>
+              Citation: {bench?.citation || "Fanaee-T, H. (2013). Bike Sharing Dataset [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C5W894"}
+            </p>
+          </div>
+          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
+            <button
+              type="button"
+              className="button button-primary"
+              disabled={busyAction !== null}
+              onClick={() => handleImportUci("hour.csv")}
+            >
+              <Download size={15} />
+              <span>{busyAction === "uci_hour.csv" ? "Importing..." : "Import UCI hour.csv"}</span>
+            </button>
+            <button
+              type="button"
+              className="button button-secondary"
+              disabled={busyAction !== null}
+              onClick={() => handleImportUci("day.csv")}
+            >
+              <Database size={15} />
+              <span>{busyAction === "uci_day.csv" ? "Importing..." : "Import UCI day.csv"}</span>
+            </button>
+            <button
+              type="button"
+              className="button button-secondary"
+              disabled={busyAction !== null}
+              onClick={handleTamperDemo}
+              style={{ borderColor: "rgba(239, 68, 68, 0.35)", color: "#ef4444" }}
+            >
+              <AlertTriangle size={15} />
+              <span>{busyAction === "tamper" ? "Simulating..." : "Run Tampering Demo"}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {error && (
+        <div
+          style={{
+            padding: "12px 16px",
+            borderRadius: "10px",
+            background: "rgba(239, 68, 68, 0.1)",
+            border: "1px solid rgba(239, 68, 68, 0.3)",
+            color: "#ef4444",
+            fontSize: "13px",
+          }}
+        >
+          {error}
+        </div>
+      )}
+
+      {notice && (
+        <div
+          style={{
+            padding: "12px 16px",
+            borderRadius: "10px",
+            background: "rgba(16, 185, 129, 0.1)",
+            border: "1px solid rgba(16, 185, 129, 0.3)",
+            color: "#10b981",
+            fontSize: "13px",
+          }}
+        >
+          {notice}
+        </div>
+      )}
+
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(340px, 1fr) minmax(380px, 1.3fr)", gap: "20px", alignItems: "start" }}>
+        {/* Left: Three Ingestion Methods */}
+        <div className="panel" style={{ padding: "20px" }}>
+          <div style={{ display: "flex", gap: "6px", marginBottom: "16px", flexWrap: "wrap" }}>
+            {[
+              { id: "upload", label: "A. Upload File", icon: UploadCloud },
+              { id: "url", label: "B. Online URL", icon: Globe },
+              { id: "compare_url", label: "C. File + URL", icon: GitCompare },
+            ].map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  setInputTab(id);
+                  setError(null);
+                }}
+                className={inputTab === id ? "button button-primary" : "button button-secondary"}
+                style={{ fontSize: "12px", padding: "7px 12px" }}
+              >
+                <Icon size={14} />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+
+          <form onSubmit={handleSubmitAnalysis} style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+            {(inputTab === "upload" || inputTab === "compare_url") && (
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 650, marginBottom: "4px" }}>
+                  Dataset File (CSV, JSON, JSONL, TXT, ZIP · Max 25 MB) *
+                </label>
+                <input
+                  type="file"
+                  accept=".csv,.json,.jsonl,.txt,.zip"
+                  onChange={(e) => setFile(e.target.files?.[0] || null)}
+                  style={{ width: "100%", fontSize: "12px" }}
+                />
+              </div>
+            )}
+
+            {(inputTab === "url" || inputTab === "compare_url") && (
+              <div>
+                <label style={{ display: "block", fontSize: "12px", fontWeight: 650, marginBottom: "4px" }}>
+                  Online Source URL (SSRF-Protected HTTP/HTTPS) *
+                </label>
+                <input
+                  type="url"
+                  placeholder="https://archive.ics.uci.edu/static/public/275/bike+sharing+dataset.zip"
+                  value={sourceUrl}
+                  onChange={(e) => setSourceUrl(e.target.value)}
+                  style={{ width: "100%", padding: "9px 12px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12.5px" }}
+                />
+              </div>
+            )}
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+              <div>
+                <label style={{ display: "block", fontSize: "11.5px", color: "var(--muted)", marginBottom: "4px" }}>
+                  Dataset Name (Declared)
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. Bike Sharing hour.csv"
+                  value={datasetName}
+                  onChange={(e) => setDatasetName(e.target.value)}
+                  style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12px" }}
+                />
+              </div>
+              <div>
+                <label style={{ display: "block", fontSize: "11.5px", color: "var(--muted)", marginBottom: "4px" }}>
+                  Target File (for ZIP)
+                </label>
+                <input
+                  type="text"
+                  placeholder="hour.csv or day.csv"
+                  value={targetFile}
+                  onChange={(e) => setTargetFile(e.target.value)}
+                  style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12px" }}
+                />
+              </div>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+              <div>
+                <label style={{ display: "block", fontSize: "11.5px", color: "var(--muted)", marginBottom: "4px" }}>
+                  Declared Origin / Publisher
+                </label>
+                <input
+                  type="text"
+                  placeholder="UCI ML Repository"
+                  value={publisher}
+                  onChange={(e) => setPublisher(e.target.value)}
+                  style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12px" }}
+                />
+              </div>
+              <div>
+                <label style={{ display: "block", fontSize: "11.5px", color: "var(--muted)", marginBottom: "4px" }}>
+                  Declared License / Version
+                </label>
+                <input
+                  type="text"
+                  placeholder="CC BY 4.0"
+                  value={licenseStr}
+                  onChange={(e) => setLicenseStr(e.target.value)}
+                  style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12px" }}
+                />
+              </div>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+              <div>
+                <label style={{ display: "block", fontSize: "11.5px", color: "var(--muted)", marginBottom: "4px" }}>
+                  Declared Reference URL
+                </label>
+                <input
+                  type="text"
+                  placeholder="Optional reference note"
+                  value={declaredOrigin}
+                  onChange={(e) => setDeclaredOrigin(e.target.value)}
+                  style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12px" }}
+                />
+              </div>
+              <div>
+                <label style={{ display: "block", fontSize: "11.5px", color: "var(--muted)", marginBottom: "4px" }}>
+                  Version Tag
+                </label>
+                <input
+                  type="text"
+                  placeholder="v1.0"
+                  value={versionStr}
+                  onChange={(e) => setVersionStr(e.target.value)}
+                  style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12px" }}
+                />
+              </div>
+            </div>
+
+            <button type="submit" className="button button-primary" disabled={busyAction !== null} style={{ marginTop: "4px" }}>
+              <FileSearch size={15} />
+              <span>{busyAction === "analyze" ? "Analyzing & Hashing..." : "Analyze Dataset & Record Provenance"}</span>
+            </button>
+          </form>
+
+          {/* Cryptographic Meaning Note */}
+          <div
+            style={{
+              marginTop: "16px",
+              padding: "12px",
+              borderRadius: "8px",
+              background: "rgba(59, 130, 246, 0.08)",
+              border: "1px solid rgba(59, 130, 246, 0.25)",
+              fontSize: "12px",
+              color: "var(--muted)",
+              display: "flex",
+              gap: "8px",
+            }}
+          >
+            <Info size={16} style={{ color: "#3b82f6", flexShrink: 0, marginTop: "2px" }} />
+            <span>
+              <strong>Cryptographic Scope:</strong> Computing or matching a SHA-256 hash establishes byte-for-byte equality against the compared reference snapshot, not independent cryptographic publisher identity.
+            </span>
+          </div>
+        </div>
+
+        {/* Right: Active Analysis Inspector */}
+        <div className="panel" style={{ padding: "20px" }}>
+          <h3 style={{ margin: "0 0 12px" }}>Provenance &amp; Evidence Inspector</h3>
+          {!activeResult ? (
+            <p style={{ color: "var(--muted)", fontSize: "13px" }}>
+              Import the UCI Bike Sharing Dataset or analyze a file/URL on the left to inspect cryptographic metadata and provenance evidence.
+            </p>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+              <div
+                style={{
+                  padding: "12px 14px",
+                  borderRadius: "8px",
+                  background: statusMeta.bg,
+                  border: `1px solid ${statusMeta.border}`,
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: "10px",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  {activeResult.verification_status === "HASH_MATCH" ? (
+                    <CheckCircle2 size={18} style={{ color: statusMeta.color }} />
+                  ) : (
+                    <AlertTriangle size={18} style={{ color: statusMeta.color }} />
+                  )}
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: "13px", color: statusMeta.color }}>
+                      {activeResult.verification_status}
+                    </div>
+                    <div style={{ fontSize: "11.5px", color: "var(--text)" }}>{activeResult.dataset_name}</div>
+                  </div>
+                </div>
+                <span style={{ fontSize: "11px", fontFamily: "monospace", color: "var(--muted)" }}>
+                  {activeResult.dataset_id}
+                </span>
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", fontSize: "12px" }}>
+                <div style={{ padding: "10px", background: "var(--panel-soft)", borderRadius: "8px" }}>
+                  <div style={{ color: "var(--muted)", fontSize: "11px" }}>Filename &amp; Dimensions</div>
+                  <div style={{ fontWeight: 650, marginTop: "2px" }}>
+                    {activeResult.filename} ({activeResult.file_type?.toUpperCase()})
+                  </div>
+                  <div style={{ color: "var(--muted)", marginTop: "2px" }}>
+                    {activeResult.row_count ?? "?"} rows × {activeResult.column_count ?? "?"} cols · {(activeResult.file_size || 0).toLocaleString()} B
+                  </div>
+                </div>
+                <div style={{ padding: "10px", background: "var(--panel-soft)", borderRadius: "8px" }}>
+                  <div style={{ color: "var(--muted)", fontSize: "11px" }}>SHA-256 Fingerprint</div>
+                  <div style={{ fontFamily: "monospace", fontSize: "11px", wordBreak: "break-all", marginTop: "2px" }}>
+                    {activeResult.sha256_hash}
+                  </div>
+                  {activeResult.reference_sha256 && (
+                    <div style={{ fontFamily: "monospace", fontSize: "10.5px", color: "var(--muted)", marginTop: "3px" }}>
+                      Ref: {activeResult.reference_sha256.slice(0, 24)}...
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Declared vs Observed Separation */}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", fontSize: "12px" }}>
+                <div style={{ padding: "10px", border: "1px solid var(--border)", borderRadius: "8px" }}>
+                  <div style={{ fontWeight: 700, fontSize: "11.5px", marginBottom: "6px", color: "var(--muted)" }}>
+                    DECLARED METADATA
+                  </div>
+                  <div>Publisher: {activeResult.publisher || "Not Specified"}</div>
+                  <div>License: {activeResult.license || "Not Specified"}</div>
+                  <div>DOI: {activeResult.doi || "None"}</div>
+                  <div>Version: {activeResult.version || "v1.0"}</div>
+                </div>
+                <div style={{ padding: "10px", border: "1px solid var(--border)", borderRadius: "8px" }}>
+                  <div style={{ fontWeight: 700, fontSize: "11.5px", marginBottom: "6px", color: "#3b82f6" }}>
+                    INDEPENDENTLY OBSERVED EVIDENCE
+                  </div>
+                  <div>Retrieved: {activeResult.retrieval_timestamp || "Local Upload"}</div>
+                  <div>Byte Comparison: {activeResult.observed_evidence?.byte_comparison_performed ? "Performed" : "Not Performed"}</div>
+                  <div>Neo4j Synced: {activeResult.neo4j_registered ? "Yes" : "Fallback"}</div>
+                  <div style={{ wordBreak: "break-all" }}>URL: {activeResult.observed_evidence?.resolved_final_url || activeResult.source_url || "None"}</div>
+                </div>
+              </div>
+
+              {activeResult.columns?.length > 0 && (
+                <div style={{ fontSize: "11.5px", color: "var(--muted)" }}>
+                  <strong>Columns ({activeResult.columns.length}):</strong>{" "}
+                  <code>{activeResult.columns.join(", ")}</code>
+                </div>
+              )}
+
+              {/* Quick Cross-Module Actions */}
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", paddingTop: "6px" }}>
+                <button
+                  type="button"
+                  className="button button-primary"
+                  style={{ fontSize: "12px" }}
+                  onClick={() => {
+                    if (onRunWorkflowWithDataset) onRunWorkflowWithDataset(activeResult.dataset_id);
+                    else if (onNavigate) onNavigate("create-workflow");
+                  }}
+                >
+                  <Play size={14} />
+                  <span>Query with AI Agent</span>
+                </button>
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  style={{ fontSize: "12px" }}
+                  onClick={() => {
+                    if (onImpactWithDataset) onImpactWithDataset({ node_type: "Dataset", node_id: activeResult.dataset_id });
+                    else if (onNavigate) onNavigate("impact");
+                  }}
+                >
+                  <Network size={14} />
+                  <span>Impact Analysis</span>
+                </button>
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  style={{ fontSize: "12px" }}
+                  onClick={() => onNavigate && onNavigate("workflow")}
+                >
+                  <ShieldCheck size={14} />
+                  <span>Inspect Neo4j Graph</span>
+                </button>
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  style={{ fontSize: "12px" }}
+                  disabled={busyAction !== null}
+                  onClick={() => handleGenerateManifest(activeResult.dataset_id)}
+                >
+                  <FileText size={14} />
+                  <span>{busyAction === "manifest" ? "Generating..." : "Export PDF & JSON Manifest"}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Dataset Comparison & Registry */}
+      <div className="panel" style={{ padding: "20px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "14px" }}>
+          <h3 style={{ margin: 0 }}>Ingested Datasets &amp; Hash Comparison ({datasets.length})</h3>
+          {datasets.length >= 2 && (
+            <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+              <select value={cmpA} onChange={(e) => setCmpA(e.target.value)} style={{ fontSize: "12px", padding: "6px 10px" }}>
+                {datasets.map((d) => (
+                  <option key={d.dataset_id} value={d.dataset_id}>
+                    {d.filename} ({d.sha256_hash.slice(0, 8)})
+                  </option>
+                ))}
+              </select>
+              <span style={{ fontSize: "12px", color: "var(--muted)" }}>vs</span>
+              <select value={cmpB} onChange={(e) => setCmpB(e.target.value)} style={{ fontSize: "12px", padding: "6px 10px" }}>
+                {datasets.map((d) => (
+                  <option key={d.dataset_id} value={d.dataset_id}>
+                    {d.filename} ({d.sha256_hash.slice(0, 8)})
+                  </option>
+                ))}
+              </select>
+              <button type="button" className="button button-secondary" style={{ fontSize: "12px" }} onClick={handleCompareDatasets}>
+                Compare SHA-256
+              </button>
+            </div>
+          )}
+        </div>
+
+        {cmpResult && (
+          <div
+            style={{
+              marginBottom: "14px",
+              padding: "10px 14px",
+              borderRadius: "8px",
+              background: cmpResult.match ? "rgba(16, 185, 129, 0.1)" : "rgba(239, 68, 68, 0.1)",
+              border: `1px solid ${cmpResult.match ? "rgba(16, 185, 129, 0.3)" : "rgba(239, 68, 68, 0.3)"}`,
+              fontSize: "12.5px",
+            }}
+          >
+            <strong>{cmpResult.status}:</strong> {cmpResult.explanation}
+          </div>
+        )}
+
+        {datasets.length === 0 ? (
+          <p style={{ color: "var(--muted)", fontSize: "13px", margin: 0 }}>
+            No datasets analyzed yet. Click &quot;Import UCI hour.csv&quot; above to begin.
+          </p>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
+              <thead>
+                <tr style={{ background: "var(--panel-soft)", borderBottom: "1px solid var(--border)", textAlign: "left" }}>
+                  <th style={{ padding: "10px 12px" }}>Dataset Name</th>
+                  <th style={{ padding: "10px 12px" }}>File &amp; Shape</th>
+                  <th style={{ padding: "10px 12px" }}>SHA-256</th>
+                  <th style={{ padding: "10px 12px" }}>Status</th>
+                  <th style={{ padding: "10px 12px" }}>Source</th>
+                </tr>
+              </thead>
+              <tbody>
+                {datasets.map((ds) => {
+                  const st = STATUS_STYLE[ds.verification_status] || STATUS_STYLE.SOURCE_UNVERIFIED;
+                  return (
+                    <tr
+                      key={ds.dataset_id}
+                      onClick={() => setActiveResult(ds)}
+                      style={{ borderBottom: "1px solid var(--border)", cursor: "pointer" }}
+                    >
+                      <td style={{ padding: "10px 12px", fontWeight: 600 }}>{ds.dataset_name}</td>
+                      <td style={{ padding: "10px 12px" }}>
+                        {ds.filename} ({ds.row_count ?? "?"}×{ds.column_count ?? "?"})
+                      </td>
+                      <td style={{ padding: "10px 12px", fontFamily: "monospace" }}>{ds.sha256_hash.slice(0, 16)}...</td>
+                      <td style={{ padding: "10px 12px" }}>
+                        <span className="badge" style={{ background: st.bg, color: st.color, border: "none" }}>
+                          {ds.verification_status}
+                        </span>
+                      </td>
+                      <td style={{ padding: "10px 12px", color: "var(--muted)" }}>{ds.source_platform}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

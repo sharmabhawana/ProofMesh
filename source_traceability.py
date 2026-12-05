@@ -34,6 +34,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple, List
 
+from security_utils import safe_fetch_url, SecurityValidationError
+
 MAX_REMOTE_DOWNLOAD_BYTES = 10 * 1024 * 1024  # 10 MB limit for remote download
 REMOTE_REQUEST_TIMEOUT = 5.0  # 5 seconds timeout
 
@@ -174,21 +176,18 @@ class GitHubConnector(BaseSourceConnector):
             "User-Agent": "ProofMesh-Universal-Verifier/1.0",
             "Accept": "text/plain, application/json, text/csv, */*",
         }
-        req = urllib.request.Request(raw_url, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-                if resp.status != 200:
-                    return None, f"GitHub HTTP status {resp.status}"
-                content = resp.read(max_bytes + 1)
-                if len(content) > max_bytes:
-                    return None, f"File exceeds maximum allowed download size of {max_bytes // (1024*1024)} MB"
-                return content, None
-        except urllib.error.HTTPError as http_err:
-            if http_err.code == 404:
-                return None, "Remote file not found (HTTP 404) on GitHub. Check path, branch, or commit."
-            return None, f"GitHub HTTP error {http_err.code}: {http_err.reason}"
+            content, _, _, _ = safe_fetch_url(
+                raw_url, max_bytes=max_bytes, timeout=timeout_sec, headers=headers
+            )
+            return content, None
+        except SecurityValidationError as sec_err:
+            return None, f"GitHub URL rejected by security policy: {sec_err}"
         except Exception as exc:
-            return None, f"GitHub retrieval failure: {str(exc)}"
+            err_str = str(exc)
+            if "HTTP 404" in err_str:
+                return None, "Remote file not found (HTTP 404) on GitHub. Check path, branch, or commit."
+            return None, f"GitHub retrieval failure: {err_str}"
 
     def verify(
         self,
@@ -352,12 +351,13 @@ class HuggingFaceConnector(BaseSourceConnector):
         if not raw_url:
             return None, "Hugging Face dataset declared at repository level; exact file path not specified."
         headers = {"User-Agent": "ProofMesh-Universal-Verifier/1.0"}
-        req = urllib.request.Request(raw_url, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-                if resp.status != 200:
-                    return None, f"Hugging Face HTTP status {resp.status}"
-                return resp.read(max_bytes + 1), None
+            content, _, _, _ = safe_fetch_url(
+                raw_url, max_bytes=max_bytes, timeout=timeout_sec, headers=headers
+            )
+            return content, None
+        except SecurityValidationError as sec_err:
+            return None, f"Hugging Face URL rejected by security policy: {sec_err}"
         except Exception as exc:
             return None, f"Hugging Face retrieval failure: {str(exc)}"
 
