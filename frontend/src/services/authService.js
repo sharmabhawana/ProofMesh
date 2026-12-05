@@ -2,16 +2,19 @@ import api from "./api";
 
 export const authService = {
   /**
-   * Log in user using OAuth2 password flow format
-   * @param {string} email - user's email address (passed as username parameter)
+   * Log in user using OAuth2 password flow format with role scoping
+   * @param {string} email - user's email address or username
    * @param {string} password - plain password
+   * @param {string} [portal="user"] - "admin" | "user"
    */
-  async login(email, password) {
+  async login(email, password, portal = "user") {
     const params = new URLSearchParams();
-    params.append("username", email.trim().toLowerCase());
+    params.append("username", email.trim());
     params.append("password", password);
+    params.append("scope", portal);
 
-    const response = await api.post("/api/auth/login", params, {
+    const endpoint = portal === "admin" ? "/api/auth/admin/login" : "/api/auth/user/login";
+    const response = await api.post(endpoint, params, {
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
       },

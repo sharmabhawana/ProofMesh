@@ -179,8 +179,8 @@ def verify_password(plain: str, stored: str) -> bool:
 # JWT TOKEN HANDLING
 # ============================================================
 
-def create_access_token(user_id) -> str:
-    """Create a signed JWT access token for the given user ID with unique JTI."""
+def create_access_token(user_id, role: str = None) -> str:
+    """Create a signed JWT access token for the given user ID with unique JTI and role claim."""
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
@@ -188,6 +188,8 @@ def create_access_token(user_id) -> str:
         "iat": now,
         "exp": now + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     }
+    if role:
+        payload["role"] = role
     secret = resolve_jwt_secret()
     return jwt.encode(payload, secret, algorithm=JWT_ALGORITHM)
 

@@ -1,18 +1,11 @@
 import { useState, useMemo } from "react";
 import {
-  Database,
   Search,
   ArrowUpDown,
   ExternalLink,
   X,
   Code,
-  Tag,
-  Share2,
-  ShieldCheck,
-  AlertTriangle,
-  HelpCircle,
   Info,
-  CheckCircle2,
 } from "lucide-react";
 import LoadingState from "../components/LoadingState";
 import ErrorState from "../components/ErrorState";
@@ -29,8 +22,7 @@ export default function DataSources({
   const [sortBy, setSortBy] = useState("name");
   const [selectedItem, setSelectedItem] = useState(null);
 
-  const nodes = workflowData?.nodes || [];
-  const relationships = workflowData?.relationships || [];
+  const nodes = useMemo(() => workflowData?.nodes || [], [workflowData]);
 
   // Determine integrity status based on actual SHA-256 verification
   const integrityStatus = useMemo(() => {

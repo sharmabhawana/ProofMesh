@@ -243,6 +243,66 @@ def verify_saved_chain():
     ) as error:
         print(f"Integrity verification error: {error}")
         return False
+def simulate_tampering_on_copy():
+    """
+    Create an isolated in-memory copy of the provenance chain, modify one event,
+    and run hash-chain verification to demonstrate tampering detection without
+    altering any production provenance files.
+    """
+    if not CHAIN_FILE.exists():
+        return {
+            "success": False,
+            "error": "Integrity chain not found. Run a workflow or build the chain first.",
+        }
+
+    with CHAIN_FILE.open("r", encoding="utf-8") as file:
+        chain_data = json.load(file)
+
+    records = chain_data.get("records", [])
+    if not records:
+        return {
+            "success": False,
+            "error": "No records found in integrity chain.",
+        }
+
+    # Deep copy records in memory so production files remain completely untouched
+    import copy
+    test_records = copy.deepcopy(records)
+    target_record = test_records[0]
+    original_hash = target_record.get("record_hash")
+    target_event_id = target_record.get("event_id") or target_record.get("event", {}).get("event_id", "unknown")
+
+    # Mutate isolated copy
+    target_record["event"]["tampering_test"] = "Simulated unauthorized payload alteration on isolated copy."
+    recomputed_hash = calculate_record_hash(
+        target_record.get("sequence", 1),
+        target_record.get("previous_hash", GENESIS_HASH),
+        target_record["event"],
+    )
+
+    valid_after_tamper = verify_chain(
+        test_records,
+        expected_head=chain_data.get("chain_head"),
+    )
+
+    return {
+        "success": True,
+        "isolated_copy_only": True,
+        "production_files_untouched": True,
+        "tampering_detected": not valid_after_tamper,
+        "tampered_sequence": target_record.get("sequence", 1),
+        "tampered_event_id": target_event_id,
+        "expected_record_hash": original_hash,
+        "recomputed_tampered_hash": recomputed_hash,
+        "message": (
+            f"Tampering detected on isolated copy at sequence #{target_record.get('sequence', 1)} "
+            f"(Event ID: {target_event_id}). SHA-256 hash mismatch confirmed; production ledger intact."
+            if not valid_after_tamper else
+            "Tampering simulation completed, but chain unexpectedly passed."
+        ),
+    }
+
+
 def demonstrate_tampering():
     """Alter a copy in memory and verify that tampering is detected."""
     if not CHAIN_FILE.exists():

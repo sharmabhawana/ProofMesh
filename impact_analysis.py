@@ -29,13 +29,18 @@ REPORT_DIR = BASE_DIR / "impact_reports"
 
 GENESIS_HASH = "0" * 64
 
-VALID_NODE_TYPES = ["DataSource", "Agent", "Tool", "Decision"]
+VALID_NODE_TYPES = ["DataSource", "Agent", "Tool", "Decision", "Dataset", "Workflow", "Evidence", "Model"]
 
 IDENTIFIER_PROPERTIES = (
     "source_id",
     "agent_id",
     "tool_id",
     "decision_id",
+    "dataset_id",
+    "workflow_id",
+    "evidence_id",
+    "model_name",
+    "request_id",
     "event_id",
     "id",
     "name",
@@ -358,87 +363,107 @@ def connect_to_neo4j():
     return driver
 
 
-def _build_fallback_graph():
-    """Build fallback graph representation from recorded provenance schema when Neo4j is offline."""
-    nodes = {
-        "node_agent_ProofMesh-Agent": {
-            "labels": ["Agent"],
-            "properties": {
-                "agent_id": "ProofMesh-Agent",
-                "name": "ProofMesh-Agent",
-                "model": "gemini-3.5-flash-lite",
-            },
-        },
-        "node_tool_knowledge_lookup": {
-            "labels": ["Tool"],
-            "properties": {
-                "tool_id": "knowledge_lookup",
-                "name": "knowledge_lookup",
-            },
-        },
-        "node_source_controlled_proofmesh_knowledge_base": {
-            "labels": ["DataSource"],
-            "properties": {
-                "source_id": "controlled_proofmesh_knowledge_base",
-                "name": "Controlled ProofMesh Knowledge Base",
-            },
-        },
-        "node_decision_3e8b87a4-2707-4904-9f0f-b648def449a4": {
-            "labels": ["Decision"],
-            "properties": {
-                "decision_id": "decision_3e8b87a4-2707-4904-9f0f-b648def449a4",
-                "name": "decision_3e8b87a4-2707-4904-9f0f-b648def449a4",
-                "stage": "Intermediate",
-            },
-        },
-        "node_decision_a7678f62-0ee5-4480-b262-1b918b45dc58": {
-            "labels": ["Decision"],
-            "properties": {
-                "decision_id": "decision_a7678f62-0ee5-4480-b262-1b918b45dc58",
-                "name": "decision_a7678f62-0ee5-4480-b262-1b918b45dc58",
-                "stage": "Final",
-            },
-        },
-    }
-    edges = [
-        {
-            "source": "node_agent_ProofMesh-Agent",
-            "target": "node_tool_knowledge_lookup",
-            "relationship": "USED_TOOL",
-        },
-        {
-            "source": "node_tool_knowledge_lookup",
-            "target": "node_source_controlled_proofmesh_knowledge_base",
-            "relationship": "RETRIEVED_FROM",
-        },
-        {
-            "source": "node_source_controlled_proofmesh_knowledge_base",
-            "target": "node_decision_3e8b87a4-2707-4904-9f0f-b648def449a4",
-            "relationship": "INFLUENCED",
-        },
-        {
-            "source": "node_source_controlled_proofmesh_knowledge_base",
-            "target": "node_decision_a7678f62-0ee5-4480-b262-1b918b45dc58",
-            "relationship": "INFLUENCED",
-        },
-        {
-            "source": "node_agent_ProofMesh-Agent",
-            "target": "node_decision_3e8b87a4-2707-4904-9f0f-b648def449a4",
-            "relationship": "MADE_DECISION",
-        },
-        {
-            "source": "node_agent_ProofMesh-Agent",
-            "target": "node_decision_a7678f62-0ee5-4480-b262-1b918b45dc58",
-            "relationship": "MADE_DECISION",
-        },
-    ]
+def build_graph_from_provenance_log():
+    """
+    Dynamically construct the provenance graph from actual recorded events in
+    provenance_logs.json when Neo4j is unavailable. Never returns hardcoded fake nodes.
+    """
+    if not LOG_FILE.exists():
+        return {}, []
+
+    try:
+        with LOG_FILE.open("r", encoding="utf-8") as f:
+            events = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {}, []
+
+    if not isinstance(events, list) or not events:
+        return {}, []
+
+    nodes = {}
+    edges = []
+    seen_edges = set()
+
+    def add_edge(src: str, tgt: str, rel: str):
+        key = (src, tgt, rel)
+        if key not in seen_edges:
+            seen_edges.add(key)
+            edges.append({"source": src, "target": tgt, "relationship": rel})
+
+    agent_key = None
+    tool_keys = set()
+    source_keys = set()
+    decision_keys = []
+
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        ev_type = event.get("event_type", "")
+        meta = event.get("metadata") or {}
+        agent_name = event.get("agent") or "ProofMesh-Agent"
+        agent_key = f"node_agent_{agent_name}"
+        if agent_key not in nodes:
+            nodes[agent_key] = {
+                "labels": ["Agent"],
+                "properties": {
+                    "agent_id": agent_name,
+                    "name": agent_name,
+                    "model": event.get("model") or meta.get("model") or "Unspecified",
+                },
+            }
+        elif event.get("model") and nodes[agent_key]["properties"].get("model") == "Unspecified":
+            nodes[agent_key]["properties"]["model"] = event.get("model")
+
+        tool_name = event.get("tool")
+        if tool_name:
+            t_key = f"node_tool_{tool_name}"
+            tool_keys.add(t_key)
+            if t_key not in nodes:
+                nodes[t_key] = {
+                    "labels": ["Tool"],
+                    "properties": {"tool_id": tool_name, "name": tool_name},
+                }
+            add_edge(agent_key, t_key, "USED_TOOL")
+
+        if ev_type == "EVIDENCE_CAPTURED":
+            src_label = meta.get("source") or "Controlled ProofMesh Knowledge Base"
+            src_id = meta.get("source_id") or src_label.lower().replace(" ", "_")
+            s_key = f"node_source_{src_id}"
+            source_keys.add(s_key)
+            if s_key not in nodes:
+                nodes[s_key] = {
+                    "labels": ["DataSource"],
+                    "properties": {"source_id": src_id, "name": src_label},
+                }
+            if tool_name:
+                add_edge(f"node_tool_{tool_name}", s_key, "RETRIEVED_FROM")
+
+        if ev_type in ("INTERMEDIATE_DECISION", "DECISION"):
+            dec_id = f"decision_{event.get('event_id')}"
+            d_key = f"node_{dec_id}"
+            decision_keys.append(d_key)
+            stage = "Intermediate" if ev_type == "INTERMEDIATE_DECISION" else "Final"
+            nodes[d_key] = {
+                "labels": ["Decision"],
+                "properties": {
+                    "decision_id": dec_id,
+                    "name": dec_id,
+                    "stage": stage,
+                    "event_id": event.get("event_id"),
+                    "output": str(event.get("output") or "")[:180],
+                },
+            }
+            add_edge(agent_key, d_key, "MADE_DECISION")
+            for s_key in source_keys:
+                add_edge(s_key, d_key, "INFLUENCED")
+
     return nodes, edges
 
 
 def load_graph(driver):
     """Load all graph nodes and directed relationships."""
     if driver is None:
-        return _build_fallback_graph()
+        return build_graph_from_provenance_log()
 
     nodes = {}
     edges = []

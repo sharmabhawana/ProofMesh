@@ -1,14 +1,9 @@
 import { useState } from "react";
 import {
-  LockKeyhole,
   CheckCircle2,
   AlertTriangle,
   RefreshCw,
-  Shield,
-  FileCheck,
   Hash,
-  Database,
-  Layers,
   Info,
 } from "lucide-react";
 import dashboardService from "../services/dashboardService";
@@ -22,6 +17,8 @@ export default function IntegrityCenter({
   onRefresh,
 }) {
   const [verifying, setVerifying] = useState(false);
+  const [simulating, setSimulating] = useState(false);
+  const [tamperResult, setTamperResult] = useState(null);
   const [localResult, setLocalResult] = useState(null);
   const [localError, setLocalError] = useState(null);
 
@@ -39,6 +36,19 @@ export default function IntegrityCenter({
       setLocalError("Error running cryptographic verification: " + (err.response?.data?.detail || err.message));
     } finally {
       setVerifying(false);
+    }
+  };
+
+  const handleSimulateTamper = async () => {
+    setSimulating(true);
+    setLocalError(null);
+    try {
+      const res = await dashboardService.simulateTamper();
+      setTamperResult(res);
+    } catch (err) {
+      setLocalError("Error running tampering demonstration: " + (err.response?.data?.detail || err.message));
+    } finally {
+      setSimulating(false);
     }
   };
 
@@ -86,16 +96,28 @@ export default function IntegrityCenter({
           </p>
         </div>
 
-        <button
-          type="button"
-          className="button button-primary"
-          onClick={handleVerifyChain}
-          disabled={verifying}
-          style={{ height: "38px" }}
-        >
-          <RefreshCw size={15} className={verifying ? "spin" : ""} />
-          <span>{verifying ? "Verifying SHA-256 Chain..." : "Re-Verify Ledger"}</span>
-        </button>
+        <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={handleSimulateTamper}
+            disabled={simulating}
+            style={{ height: "38px" }}
+          >
+            <AlertTriangle size={15} />
+            <span>{simulating ? "Simulating..." : "Run Isolated Tampering Demo"}</span>
+          </button>
+          <button
+            type="button"
+            className="button button-primary"
+            onClick={handleVerifyChain}
+            disabled={verifying}
+            style={{ height: "38px" }}
+          >
+            <RefreshCw size={15} className={verifying ? "spin" : ""} />
+            <span>{verifying ? "Verifying SHA-256 Chain..." : "Re-Verify Ledger"}</span>
+          </button>
+        </div>
       </div>
 
       {localError && (
@@ -266,7 +288,11 @@ export default function IntegrityCenter({
               }}
             >
               <span style={{ color: "var(--muted)" }}>Chained Records</span>
-              <strong style={{ color: "var(--text)" }}>8 Recorded Events</strong>
+              <strong style={{ color: "var(--text)" }}>
+                {activeData?.record_count !== undefined
+                  ? `${activeData.record_count} Recorded Events`
+                  : "Pending Verification"}
+              </strong>
             </div>
 
             <div
@@ -299,6 +325,45 @@ export default function IntegrityCenter({
           </div>
         </article>
       </div>
+
+      {/* Isolated Tampering Demonstration Result */}
+      {tamperResult && (
+        <div
+          className="panel"
+          style={{
+            background: "var(--panel)",
+            border: `1px solid ${tamperResult.tampering_detected ? "rgba(239, 68, 68, 0.4)" : "var(--border)"}`,
+            borderRadius: "14px",
+            padding: "20px 24px",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px", flexWrap: "wrap", gap: "8px" }}>
+            <h4 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: tamperResult.tampering_detected ? "#ef4444" : "var(--text)" }}>
+              {tamperResult.tampering_detected
+                ? "TAMPERING DETECTED ON ISOLATED COPY (VERIFICATION TEST PASSED)"
+                : "Tampering Simulation Output"}
+            </h4>
+            <span style={{ fontSize: "11px", color: "#10b981", fontWeight: 650 }}>
+              Production Ledger Untouched
+            </span>
+          </div>
+          <p style={{ fontSize: "13px", color: "var(--muted)", margin: "0 0 12px" }}>
+            {tamperResult.message || tamperResult.error}
+          </p>
+          {tamperResult.expected_record_hash && (
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px", fontSize: "11px", fontFamily: "monospace" }}>
+              <div style={{ padding: "10px", background: "var(--panel-soft)", borderRadius: "8px" }}>
+                <div style={{ color: "var(--muted)", marginBottom: "4px" }}>Expected Original Hash (Seq #{tamperResult.tampered_sequence}):</div>
+                <div style={{ color: "#10b981", wordBreak: "break-all" }}>{tamperResult.expected_record_hash}</div>
+              </div>
+              <div style={{ padding: "10px", background: "var(--panel-soft)", borderRadius: "8px" }}>
+                <div style={{ color: "var(--muted)", marginBottom: "4px" }}>Tampered Copy Hash (Detected Mismatch):</div>
+                <div style={{ color: "#ef4444", wordBreak: "break-all" }}>{tamperResult.recomputed_tampered_hash}</div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Honest Scientific Limitations & Security Context */}
       <div

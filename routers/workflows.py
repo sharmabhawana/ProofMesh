@@ -29,6 +29,22 @@ REPORTS_DIR = Path("generated_reports")
 REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
 
+def get_gemini_thinking_kwargs(model_name: str) -> dict:
+    """
+    Resolve model-specific thinking configuration for ChatGoogleGenerativeAI.
+    - gemini-3.8-flash: does not support 'minimal' (returns 400 INVALID_ARGUMENT).
+      Uses 'low' for fast low-latency execution.
+    - gemini-3.5-flash / gemini-3.5-flash-lite: supports 'minimal'.
+    - other models / rolling releases: omit explicit thinking_level to use model default.
+    """
+    m = (model_name or "").strip().lower()
+    if "3.8" in m:
+        return {"thinking_level": "low"}
+    elif "3.5" in m:
+        return {"thinking_level": "minimal"}
+    return {}
+
+
 class WorkflowRunRequest(BaseModel):
     workflow_name: str = Field(min_length=1, max_length=150)
     task_description: str = Field(min_length=3, max_length=2000)
@@ -68,7 +84,17 @@ def execute_workflow(
         )
         session.add(wf_record)
 
-    logger = ProvenanceLogger()
+    # Snapshot existing verified ledger before execution to protect against desynchronization
+    existing_log_backup = None
+    log_file_path = Path("provenance_logs.json")
+    if log_file_path.exists():
+        try:
+            with open(log_file_path, "r", encoding="utf-8") as f:
+                existing_log_backup = json.load(f)
+        except Exception:
+            existing_log_backup = None
+
+    logger = ProvenanceLogger(workflow_id=workflow_id)
     output_text = ""
     evidence_text = ""
     error_msg = None
@@ -79,13 +105,14 @@ def execute_workflow(
         # 2. Configure model & tool execution
         api_key = os.getenv("GEMINI_API_KEY")
         model_name = request.model_name or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+        provider_name = "Google Gemini" if api_key else "Deterministic Local Fallback (No API Key)"
 
         # Record Model Event
         logger._record_event(
             event_type="MODEL_DETAILS",
             metadata={
-                "model": model_name,
-                "provider": "Google Gemini",
+                "model": model_name if api_key else "deterministic-fallback",
+                "provider": provider_name,
                 "integration": "LangChain",
                 "workflow_id": workflow_id,
                 "operator": current_user["username"],
@@ -97,8 +124,8 @@ def execute_workflow(
             event_type="LLM_CALL_START",
             input_data=request.task_description,
             metadata={
-                "model": model_name,
-                "provider": "Google Gemini",
+                "model": model_name if api_key else "deterministic-fallback",
+                "provider": provider_name,
                 "workflow_id": workflow_id,
             },
         )
@@ -134,10 +161,11 @@ def execute_workflow(
             from langchain_core.messages import HumanMessage
             from agent_workflow import extract_text
 
+            thinking_kwargs = get_gemini_thinking_kwargs(model_name)
             llm = ChatGoogleGenerativeAI(
                 model=model_name,
                 google_api_key=api_key,
-                thinking_level="minimal",
+                **thinking_kwargs,
             )
             prompt = (
                 f"Context Evidence: {evidence_text}\n\n"
@@ -198,8 +226,37 @@ def execute_workflow(
 
     except Exception as e:
         execution_status = "failed"
-        error_msg = str(e)
+        raw_err = str(e)
+
+        # Categorize diagnostic errors cleanly
+        if "11001" in raw_err or "getaddrinfo failed" in raw_err:
+            error_msg = (
+                f"DNS / Network Resolution Failure: Unable to resolve external Gemini API endpoint "
+                f"('generativelanguage.googleapis.com'). Error: {raw_err}. "
+                "Check system DNS configuration and external internet access."
+            )
+        elif "Thinking level" in raw_err and "not supported" in raw_err:
+            error_msg = (
+                f"Gemini Model Configuration Error: {raw_err}. "
+                f"Model '{model_name}' requires supported thinking configuration."
+            )
+        elif "API_KEY_INVALID" in raw_err or "API key not valid" in raw_err:
+            error_msg = "Gemini Authentication Error: Provided GEMINI_API_KEY is invalid."
+        else:
+            error_msg = raw_err
+
         output_text = f"Workflow execution halted: {error_msg}"
+
+        # Protect provenance ledger integrity:
+        # If the workflow failed before completing its full cryptographic cycle,
+        # restore the previous valid ledger so failed network calls do not desynchronize
+        # provenance_logs.json from provenance_integrity_chain.json or trigger false tampering alerts.
+        if existing_log_backup is not None:
+            try:
+                with open(log_file_path, "w", encoding="utf-8") as f:
+                    json.dump(existing_log_backup, f, indent=4, ensure_ascii=False)
+            except Exception as restore_err:
+                print(f"[WORKFLOW WARNING] Could not restore provenance ledger backup: {restore_err}")
 
     duration = time.time() - start_time
     completed_at = datetime.now(timezone.utc)
@@ -283,6 +340,34 @@ def list_user_workflows(
             query = query.filter(Workflow.user_id == current_user["id"])
         workflows = query.order_by(Workflow.created_at.desc()).all()
         return [w.to_dict() for w in workflows]
+
+
+@router.get("/ledger/events", response_model=List[dict])
+def get_live_provenance_ledger_events(
+    current_user: dict = Depends(get_current_user),
+):
+    """Return recorded observable provenance events from the active JSON ledger."""
+    log_path = Path("provenance_logs.json")
+    if not log_path.exists():
+        return []
+    try:
+        with open(log_path, "r", encoding="utf-8") as f:
+            events = json.load(f)
+        if not isinstance(events, list):
+            return []
+        normalized = []
+        for idx, ev in enumerate(events):
+            if not isinstance(ev, dict):
+                continue
+            item = dict(ev)
+            item.setdefault("sequence", idx + 1)
+            normalized.append(item)
+        return normalized
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to read provenance ledger: {exc}",
+        )
 
 
 @router.get("/{workflow_id}", response_model=dict)

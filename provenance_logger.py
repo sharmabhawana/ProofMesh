@@ -1,4 +1,5 @@
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -8,6 +9,10 @@ from langchain_core.callbacks import BaseCallbackHandler
 
 
 LOG_FILE = Path("provenance_logs.json")
+
+_CREDENTIAL_PATTERN = re.compile(
+    r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:/\s]+:)([^@/\s]+)(@)"
+)
 
 
 class ProvenanceLogger(BaseCallbackHandler):
@@ -24,9 +29,10 @@ class ProvenanceLogger(BaseCallbackHandler):
     - final decisions
     """
 
-    def __init__(self):
+    def __init__(self, workflow_id: str | None = None):
         super().__init__()
 
+        self.workflow_id = workflow_id
         self.events = []
         self.active_tools = {}
 
@@ -42,10 +48,15 @@ class ProvenanceLogger(BaseCallbackHandler):
         tool: str | None = None,
         metadata: dict | None = None,
     ):
-        metadata = metadata or {}
+        metadata = dict(metadata) if metadata else {}
+        if self.workflow_id and "workflow_id" not in metadata:
+            metadata["workflow_id"] = self.workflow_id
+
+        wf_id = metadata.get("workflow_id") or self.workflow_id
 
         event = {
             "event_id": str(uuid.uuid4()),
+            "workflow_id": wf_id,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "event_type": event_type,
             "agent": "ProofMesh-Agent",
@@ -72,16 +83,23 @@ class ProvenanceLogger(BaseCallbackHandler):
         )
 
     # --------------------------------------------------
-    # SERIALIZATION
+    # SERIALIZATION & REDACTION
     # --------------------------------------------------
 
     @staticmethod
-    def _serialize(value: Any):
+    def _redact_string(val: str) -> str:
+        return _CREDENTIAL_PATTERN.sub(r"\1***\3", val)
+
+    @classmethod
+    def _serialize(cls, value: Any):
 
         if value is None:
             return None
 
-        if isinstance(value, (str, int, float, bool)):
+        if isinstance(value, str):
+            return cls._redact_string(value)
+
+        if isinstance(value, (int, float, bool)):
             return value
 
         try:
@@ -89,7 +107,7 @@ class ProvenanceLogger(BaseCallbackHandler):
             return value
 
         except TypeError:
-            return str(value)
+            return cls._redact_string(str(value))
 
     # --------------------------------------------------
     # SAVE PROVENANCE LOG

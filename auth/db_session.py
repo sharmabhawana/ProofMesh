@@ -20,20 +20,34 @@ DEFAULT_SQLITE_PATH = Path(__file__).resolve().parent / "users.db"
 def get_database_url() -> str:
     """
     Resolve the database connection URL from environment or fallback to SQLite.
-    Normalizes PostgreSQL URLs (e.g. postgres:// -> postgresql+psycopg2://).
+    Normalizes PostgreSQL URLs to match the installed driver (psycopg or psycopg2).
     """
     url = os.getenv("DATABASE_URL", "").strip()
 
     if not url:
         return f"sqlite:///{DEFAULT_SQLITE_PATH.as_posix()}"
 
-    # Normalize Heroku/Supabase/legacy postgres:// and postgresql+psycopg syntax
+    # Determine installed PostgreSQL driver for SQLAlchemy 2.0+
+    driver = "psycopg"
+    try:
+        import psycopg  # psycopg 3
+        driver = "psycopg"
+    except ImportError:
+        try:
+            import psycopg2  # psycopg 2
+            driver = "psycopg2"
+        except ImportError:
+            driver = "psycopg"
+
+    # Normalize Heroku/Supabase/legacy postgres:// and postgresql:// syntax
     if url.startswith("postgres://"):
-        url = url.replace("postgres://", "postgresql+psycopg2://", 1)
-    elif url.startswith("postgresql+psycopg://"):
+        url = url.replace("postgres://", f"postgresql+{driver}://", 1)
+    elif url.startswith("postgresql+psycopg://") and driver == "psycopg2":
         url = url.replace("postgresql+psycopg://", "postgresql+psycopg2://", 1)
+    elif url.startswith("postgresql+psycopg2://") and driver == "psycopg":
+        url = url.replace("postgresql+psycopg2://", "postgresql+psycopg://", 1)
     elif url.startswith("postgresql://") and not url.startswith("postgresql+"):
-        url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
+        url = url.replace("postgresql://", f"postgresql+{driver}://", 1)
 
     return url
 
@@ -57,6 +71,7 @@ def create_db_engine():
         try:
             engine = create_engine(
                 db_url,
+                connect_args={"connect_timeout": 10},
                 pool_pre_ping=True,
                 pool_size=10,
                 max_overflow=20,
@@ -83,6 +98,7 @@ def create_db_engine():
         try:
             engine = create_engine(
                 db_url,
+                connect_args={"connect_timeout": 3},
                 pool_pre_ping=True,
                 pool_size=10,
                 max_overflow=20,

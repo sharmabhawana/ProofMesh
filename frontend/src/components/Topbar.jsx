@@ -1,7 +1,7 @@
 import { Menu, Moon, Sun, RefreshCw, ShieldCheck } from "lucide-react";
-import { useTheme } from "../context/ThemeContext";
-import { useAuth } from "../context/AuthContext";
-import { NAVIGATION_ITEMS } from "./Sidebar";
+import { useTheme } from "../context/useTheme";
+import { useAuth } from "../context/useAuth";
+import { NAVIGATION_ITEMS } from "../config/navigation";
 
 export default function Topbar({
   activePage,
@@ -9,6 +9,7 @@ export default function Topbar({
   onRefresh,
   isLoading,
   backendConnected = true,
+  lastSynced = null,
 }) {
   const { theme, toggleTheme } = useTheme();
   const { user } = useAuth();
@@ -17,6 +18,9 @@ export default function Topbar({
     NAVIGATION_ITEMS.find((item) => item.id === activePage) || {
       label: "Dashboard",
     };
+
+  // Pages that manage their own dedicated directory/table refresh controls
+  const hasDedicatedRefresh = ["admin", "upload", "history", "reports", "agent-explorer", "workflow"].includes(activePage);
 
   return (
     <header className="topbar">
@@ -82,16 +86,22 @@ export default function Topbar({
           {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
         </button>
 
-        {/* Refresh Data Button */}
-        <button
-          className="refresh-button"
-          onClick={onRefresh}
-          disabled={isLoading}
-          title="Refresh dashboard data from backend"
-        >
-          <RefreshCw size={14} className={isLoading ? "spin" : ""} />
-          <span>Refresh</span>
-        </button>
+        {/* Refresh Telemetry Button (hidden on views with dedicated Refresh controls) */}
+        {!hasDedicatedRefresh && (
+          <button
+            className="refresh-button"
+            onClick={onRefresh}
+            disabled={isLoading}
+            title={
+              lastSynced
+                ? `Sync provenance telemetry (Last synced: ${lastSynced.toLocaleTimeString()})`
+                : "Sync provenance telemetry from backend"
+            }
+          >
+            <RefreshCw size={16} className={isLoading ? "spin" : ""} />
+            <span>{isLoading ? "Syncing..." : "Sync Telemetry"}</span>
+          </button>
+        )}
 
         {/* User Badge */}
         {user && (
@@ -101,7 +111,7 @@ export default function Topbar({
               display: "flex",
               alignItems: "center",
               gap: "8px",
-              padding: "5px 10px",
+              padding: "6px 12px",
               borderRadius: "20px",
               background: "var(--panel-soft)",
               border: "1px solid var(--border)",
@@ -109,7 +119,7 @@ export default function Topbar({
               fontWeight: 600,
             }}
           >
-            <ShieldCheck size={14} style={{ color: "var(--accent)" }} />
+            <ShieldCheck size={16} style={{ color: "var(--accent)" }} />
             <span>{user.username}</span>
           </div>
         )}

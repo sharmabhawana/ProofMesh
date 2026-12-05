@@ -134,41 +134,70 @@ def verify_integrity(events, chain_data):
 
 def score_source_reliability(events):
     """
-    Measure source identification in captured evidence.
-
-    This does not independently establish factual accuracy.
+    Measure universal source identification, origin attribution, and cryptographic
+    content verification across captured evidence, datasets, and model invocations.
+    Returns (score, details_dict_with_deduction_reasons).
     """
 
     evidence_events = [
         event for event in events
         if isinstance(event, dict)
-        and event.get("event_type") == "EVIDENCE_CAPTURED"
+        and event.get("event_type") in ("EVIDENCE_CAPTURED", "DATASET_USED", "MODEL_DETAILS")
     ]
 
     if not evidence_events:
         return 0, {
             "evidence_events": 0,
             "identified_sources": 0,
-            "description": "No evidence-capture events found",
+            "deduction_reasons": ["No evidence-capture, dataset, or model metadata events recorded."],
+            "description": "No evidence-capture or dataset events found",
         }
 
+    total_points = 0.0
+    deduction_reasons = []
+    for event in evidence_events:
+        meta = event.get("metadata") or {}
+        source_name = meta.get("source") or meta.get("provider") or meta.get("model") or meta.get("source_platform")
+        v_status = (
+            meta.get("verification_status")
+            or meta.get("github_verification_status")
+            or ""
+        ).strip().upper()
+
+        if v_status in ("CONTENT MATCHED", "SOURCE MATCHED", "SOURCE VERIFIED"):
+            total_points += 1.0
+        elif v_status == "SOURCE DECLARED":
+            total_points += 0.75
+            deduction_reasons.append(f"Source '{source_name or 'dataset'}' uses declared attribution without remote byte comparison.")
+        elif v_status in ("SOURCE NOT ACCESSIBLE", "SOURCE NOT VERIFIED", "VERIFICATION NOT SUPPORTED"):
+            total_points += 0.50
+            deduction_reasons.append(f"Remote content for '{source_name or 'dataset'}' could not be independently retrieved ({v_status}).")
+        elif v_status == "CONTENT MISMATCH":
+            total_points += 0.25
+            deduction_reasons.append(f"Cryptographic content mismatch detected against remote source for '{source_name or 'dataset'}'.")
+        elif v_status == "SOURCE UNKNOWN":
+            total_points += 0.30
+            deduction_reasons.append("Uploaded local source has unknown external origin.")
+        elif source_name:
+            total_points += 1.0
+        else:
+            total_points += 0.0
+            deduction_reasons.append("Evidence event missing source attribution metadata.")
+
     identified_sources = sum(
-        1
-        for event in evidence_events
-        if isinstance(event.get("metadata"), dict)
-        and event["metadata"].get("source")
+        1 for ev in evidence_events
+        if isinstance(ev.get("metadata"), dict)
+        and (ev["metadata"].get("source") or ev["metadata"].get("provider") or ev["metadata"].get("source_platform"))
     )
 
-    score = round(
-        100 * identified_sources / len(evidence_events)
-    )
+    score = round(100 * (total_points / len(evidence_events)))
+    score = min(100, max(0, score))
 
     return score, {
         "evidence_events": len(evidence_events),
         "identified_sources": identified_sources,
-        "description": (
-            "Measures source identification, not factual accuracy."
-        ),
+        "deduction_reasons": list(dict.fromkeys(deduction_reasons)),
+        "description": "Measures universal source attribution and cryptographic byte-matching verification.",
     }
 
 
@@ -338,6 +367,14 @@ def assess_trust():
     # STEP 8: BUILD TRUST REPORT
     # --------------------------------------------------------
 
+    deduction_reasons = list(source_details.get("deduction_reasons", []))
+    if completeness_score < 100:
+        deduction_reasons.append(
+            f"Provenance completeness is {completeness_score}/100 ({completeness_details.get('complete_events', 0)}/{completeness_details.get('total_events', 0)} complete events)."
+        )
+    if not integrity_valid:
+        deduction_reasons.append(f"Integrity verification failed: {integrity_message}.")
+
     report = {
         "project": "ProofMesh",
 
@@ -348,6 +385,8 @@ def assess_trust():
         "trust_score": final_score,
 
         "trust_category": category,
+
+        "methodology_note": "Deterministic weighted provenance heuristic (T = 0.40S + 0.30P + 0.30I), not a statistical probability of factual truth.",
 
         "weights": {
             "source_reliability": SOURCE_WEIGHT,
@@ -372,6 +411,8 @@ def assess_trust():
                 "message": integrity_message,
             },
         },
+
+        "deduction_reasons": deduction_reasons,
 
         "warning": (
             None

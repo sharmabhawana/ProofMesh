@@ -11,6 +11,7 @@
 # Database backups
 *.db.backup*
 auth/*backup*
+backups_pre_migration*/
 
 # Runtime-generated data
 uploads_storage/
@@ -37,6 +38,7 @@ presentation_assets/
 __pycache__/
 *.pyc
 .venv/
+.pytest_cache/
 
 # Node
 node_modules/

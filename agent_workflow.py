@@ -8,6 +8,21 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from provenance_logger import ProvenanceLogger
 
 
+def get_gemini_thinking_kwargs(model_name: str) -> dict:
+    """
+    Resolve model-specific thinking configuration for ChatGoogleGenerativeAI.
+    - gemini-3.8-flash: does not support 'minimal'. Uses 'low' to optimize latency.
+    - gemini-3.5-flash / gemini-3.5-flash-lite: supports 'minimal'.
+    - other models / rolling releases: omit explicit thinking_level to use model default.
+    """
+    m = (model_name or "").strip().lower()
+    if "3.8" in m:
+        return {"thinking_level": "low"}
+    elif "3.5" in m:
+        return {"thinking_level": "minimal"}
+    return {}
+
+
 # ---------------------------------------------------------
 # Load environment variables
 # ---------------------------------------------------------
@@ -114,10 +129,11 @@ def run_workflow(user_request: str):
 
     model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
+    thinking_kwargs = get_gemini_thinking_kwargs(model_name)
     llm = ChatGoogleGenerativeAI(
         model=model_name,
         google_api_key=api_key,
-        thinking_level="minimal",
+        **thinking_kwargs,
     )
 
     # -----------------------------------------------------

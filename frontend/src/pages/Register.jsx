@@ -11,7 +11,7 @@ import {
   ArrowRight,
   BadgeCheck,
 } from "lucide-react";
-import { useAuth } from "../context/AuthContext";
+import { useAuth } from "../context/useAuth";
 
 export default function Register({ onSwitchToLogin }) {
   const { register } = useAuth();
@@ -84,7 +84,7 @@ export default function Register({ onSwitchToLogin }) {
       return;
     }
 
-    if (!/[!@#$%^&*()_\-+={\}[\]|:;"'<>,.?/~`]/.test(password)) {
+    if (!/[!@#$%^&*()_\-+={}[\]|:;"'<>,.?/~`]/.test(password)) {
       setError("Password must contain at least one special character (!@#$%^&* etc.).");
       return;
     }

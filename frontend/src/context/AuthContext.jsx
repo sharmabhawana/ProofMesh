@@ -1,12 +1,11 @@
-import { createContext, useContext, useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback } from "react";
 import authService from "../services/authService";
-
-const AuthContext = createContext();
+import { AuthContext } from "./useAuth";
 
 export function AuthProvider({ children }) {
   const [token, setToken] = useState(() => authService.getToken());
   const [user, setUser] = useState(() => authService.getUser());
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => Boolean(authService.getToken()));
 
   // Initialize and check current user with backend if token exists
   const checkAuth = useCallback(async () => {
@@ -30,7 +29,27 @@ export function AuthProvider({ children }) {
   }, []);
 
   useEffect(() => {
-    checkAuth();
+    let active = true;
+    const savedToken = authService.getToken();
+    if (savedToken) {
+      authService
+        .getProfile()
+        .then((profile) => {
+          if (!active) return;
+          setUser(profile);
+          setToken(savedToken);
+        })
+        .catch((err) => {
+          if (!active) return;
+          console.warn("Session check failed or token expired:", err?.response?.data?.detail || err.message);
+          authService.logout();
+          setToken(null);
+          setUser(null);
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    }
 
     const handleAuthExpired = () => {
       setToken(null);
@@ -41,13 +60,14 @@ export function AuthProvider({ children }) {
     window.addEventListener("proofmesh-auth-change", checkAuth);
 
     return () => {
+      active = false;
       window.removeEventListener("proofmesh-auth-expired", handleAuthExpired);
       window.removeEventListener("proofmesh-auth-change", checkAuth);
     };
   }, [checkAuth]);
 
-  const login = async (email, password) => {
-    const data = await authService.login(email, password);
+  const login = async (email, password, portal = "user") => {
+    const data = await authService.login(email, password, portal);
     setToken(data.access_token);
     setUser(data.user);
     return data;
@@ -79,14 +99,4 @@ export function AuthProvider({ children }) {
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
-
-export function useAuth() {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error("useAuth must be used within an AuthProvider");
-  }
-  return context;
-}
-
-export default AuthContext;
 

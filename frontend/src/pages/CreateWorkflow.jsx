@@ -9,11 +9,9 @@ import {
   ShieldCheck,
   Sparkles,
   Layers,
-  Database,
   ArrowRight,
-  Terminal,
   Activity,
-  RotateCw,
+  RefreshCw,
 } from "lucide-react";
 import dashboardService from "../services/dashboardService";
 
@@ -106,13 +104,13 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete }) {
             onClick={handleReset}
             style={{ height: "38px" }}
           >
-            <RotateCw size={14} />
+            <RefreshCw size={14} />
             <span>New Workflow</span>
           </button>
         )}
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1.2fr 0.8fr", gap: "24px" }}>
+      <div className="two-col-split" style={{ display: "grid", gridTemplateColumns: "1.2fr 0.8fr", gap: "24px" }}>
         {/* Execution Form */}
         <div className="panel">
           <div className="panel-header">
@@ -334,7 +332,11 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete }) {
                   gap: "10px",
                 }}
               >
-                <CheckCircle2 size={20} style={{ color: result.status === "completed" ? "#10b981" : "#ef4444", flexShrink: 0 }} />
+                {result.status === "completed" ? (
+                  <CheckCircle2 size={20} style={{ color: "#10b981", flexShrink: 0 }} />
+                ) : (
+                  <AlertCircle size={20} style={{ color: "#ef4444", flexShrink: 0 }} />
+                )}
                 <div>
                   <div style={{ fontWeight: 650, fontSize: "13px", color: "var(--text)" }}>
                     {result.status === "completed" ? "Execution Succeeded" : "Execution Failed"} ({result.execution_duration}s)
@@ -545,7 +547,6 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete }) {
                 </p>
                 <div
                   style={{
-                    marginTop: "20px",
                     display: "flex",
                     flexDirection: "column",
                     gap: "8px",

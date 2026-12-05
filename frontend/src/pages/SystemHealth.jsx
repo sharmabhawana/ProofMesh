@@ -1,25 +1,19 @@
 import { useState } from "react";
 import {
-  Activity,
   Server,
   Database,
   LockKeyhole,
   Cpu,
-  RefreshCw,
-  CheckCircle2,
-  AlertCircle,
   Clock,
   Radio,
 } from "lucide-react";
 import dashboardService from "../services/dashboardService";
-import LoadingState from "../components/LoadingState";
 import { API_BASE_URL } from "../services/api";
 
 export default function SystemHealth({
   healthData,
   workflowData,
   integrityData,
-  onRefresh,
 }) {
   const [latency, setLatency] = useState(null);
   const [pinging, setPinging] = useState(false);
@@ -42,8 +36,8 @@ export default function SystemHealth({
   const isPostgres = dbInfo.url_type === "postgresql";
   const isDbConnected = dbInfo.status === "connected";
 
-  const isNeo4jLive = workflowData?.source === "neo4j_live";
-  const isNeo4jFallback = workflowData?.source === "provenance_ledger_fallback";
+  const isNeo4jLive = workflowData?.source === "neo4j_live" || healthData?.neo4j?.status === "connected";
+  const isNeo4jFallback = workflowData?.source === "provenance_ledger_local";
 
   const services = [
     {

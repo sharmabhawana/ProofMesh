@@ -1,8 +1,9 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import {
   ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
   Background,
-  Controls,
   MiniMap,
   MarkerType,
   Handle,
@@ -14,68 +15,15 @@ import {
 import "@xyflow/react/dist/style.css";
 import {
   Workflow,
-  Sparkles,
-  Database,
-  Wrench,
-  ShieldCheck,
   CheckCircle2,
   Clock,
+  ZoomIn,
+  ZoomOut,
+  Maximize2,
+  RotateCcw,
 } from "lucide-react";
-import { useTheme } from "../context/ThemeContext";
-
-export const NODE_CONFIG = {
-  Agent: {
-    border: "#3b82f6",
-    bg: "rgba(59, 130, 246, 0.12)",
-    text: "#60a5fa",
-    badge: "#2563eb",
-    icon: ShieldCheck,
-    label: "Agent",
-  },
-  Tool: {
-    border: "#8b5cf6",
-    bg: "rgba(139, 92, 246, 0.12)",
-    text: "#a78bfa",
-    badge: "#7c3aed",
-    icon: Wrench,
-    label: "Tool",
-  },
-  DataSource: {
-    border: "#10b981",
-    bg: "rgba(16, 185, 129, 0.12)",
-    text: "#34d399",
-    badge: "#059669",
-    icon: Database,
-    label: "Data Source",
-  },
-  Decision: {
-    border: "#f59e0b",
-    bg: "rgba(245, 158, 11, 0.12)",
-    text: "#fbbf24",
-    badge: "#d97706",
-    icon: Sparkles,
-    label: "Decision",
-  },
-};
-
-export const RELATIONSHIP_CONFIG = {
-  USED_TOOL: {
-    color: "#8b5cf6",
-    label: "USED_TOOL",
-  },
-  RETRIEVED_FROM: {
-    color: "#10b981",
-    label: "RETRIEVED_FROM",
-  },
-  INFLUENCED: {
-    color: "#f59e0b",
-    label: "INFLUENCED",
-  },
-  MADE_DECISION: {
-    color: "#3b82f6",
-    label: "MADE_DECISION",
-  },
-};
+import { useTheme } from "../context/useTheme";
+import { NODE_CONFIG, RELATIONSHIP_CONFIG } from "../config/graphConfig";
 
 /**
  * Custom Provenance Node Component
@@ -370,7 +318,85 @@ const edgeTypes = {
   provenanceEdge: ProvenanceEdge,
 };
 
-export default function WorkflowGraph({
+function GraphViewportControls({ nodeCount }) {
+  const { zoomIn, zoomOut, fitView } = useReactFlow();
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      fitView({ padding: 0.18, duration: 250 });
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [nodeCount, fitView]);
+
+  const btnStyle = {
+    width: 32,
+    height: 32,
+    display: "grid",
+    placeItems: "center",
+    borderRadius: "6px",
+    border: "1px solid var(--border)",
+    background: "var(--panel)",
+    color: "var(--text)",
+    cursor: "pointer",
+  };
+
+  return (
+    <div
+      style={{
+        position: "absolute",
+        top: "14px",
+        right: "14px",
+        zIndex: 15,
+        display: "flex",
+        gap: "6px",
+        padding: "5px",
+        borderRadius: "9px",
+        background: "var(--panel-soft)",
+        border: "1px solid var(--border)",
+        boxShadow: "0 4px 12px rgba(0, 0, 0, 0.2)",
+      }}
+    >
+      <button
+        type="button"
+        style={btnStyle}
+        onClick={() => zoomIn({ duration: 200 })}
+        title="Zoom In"
+        aria-label="Zoom In"
+      >
+        <ZoomIn size={15} />
+      </button>
+      <button
+        type="button"
+        style={btnStyle}
+        onClick={() => zoomOut({ duration: 200 })}
+        title="Zoom Out"
+        aria-label="Zoom Out"
+      >
+        <ZoomOut size={15} />
+      </button>
+      <button
+        type="button"
+        style={btnStyle}
+        onClick={() => fitView({ padding: 0.18, duration: 250 })}
+        title="Fit Graph to Screen"
+        aria-label="Fit Graph to Screen"
+      >
+        <Maximize2 size={15} />
+      </button>
+      <button
+        type="button"
+        style={btnStyle}
+        onClick={() => fitView({ padding: 0.18, duration: 300 })}
+        title="Reset View"
+        aria-label="Reset View"
+      >
+        <RotateCcw size={15} />
+      </button>
+    </div>
+  );
+}
+
+function WorkflowGraphInner({
   nodes = [],
   relationships = [],
   selectedNodeId = null,
@@ -381,71 +407,78 @@ export default function WorkflowGraph({
   const { theme } = useTheme();
   const [hoveredEdgeId, setHoveredEdgeId] = useState(null);
 
-  const { flowNodes, flowEdges } = useMemo(() => {
-    // 4 Distinct Hierarchical Columns
-    // Column 1: Agent (x = 60)
-    // Column 2: Tool (x = 380)
-    // Column 3: DataSource (x = 700)
-    // Column 4: Decision (x = 1040)
-    const COLUMN_X = {
-      Agent: 60,
-      Tool: 380,
-      DataSource: 700,
-      Decision: 1040,
-      Other: 1380,
+  const { flowNodes, flowEdges, presentNodeTypes, presentEdgeTypes } = useMemo(() => {
+    // Hierarchical left-to-right tiers so multi-entity Neo4j graphs spread evenly across width
+    const TYPE_TO_TIER = {
+      UserRequest: 0,
+      Workflow: 0,
+      DataSource: 1,
+      Dataset: 1,
+      Agent: 2,
+      Model: 2,
+      Tool: 3,
+      Evidence: 3,
+      ProvenanceEvent: 4,
+      Decision: 5,
     };
 
-    // Partition nodes into columns
-    const colMap = {
-      Agent: [],
-      Tool: [],
-      DataSource: [],
-      Decision: [],
-      Other: [],
-    };
-
+    const tierMap = {};
     nodes.forEach((n) => {
-      const type = n.type || "Other";
-      if (colMap[type]) {
-        colMap[type].push(n);
-      } else {
-        colMap.Other.push(n);
-      }
+      const t = TYPE_TO_TIER[n.type] !== undefined ? TYPE_TO_TIER[n.type] : 6;
+      if (!tierMap[t]) tierMap[t] = [];
+      tierMap[t].push(n);
     });
 
     // Sort Decisions: Intermediate first (top), Final second (bottom)
-    colMap.Decision.sort((a, b) => {
-      const aInter =
-        String(a.properties?.stage || "").toLowerCase().includes("intermediate") ||
-        String(a.id || "").toLowerCase().includes("intermediate");
-      const bInter =
-        String(b.properties?.stage || "").toLowerCase().includes("intermediate") ||
-        String(b.id || "").toLowerCase().includes("intermediate");
-      if (aInter && !bInter) return -1;
-      if (!aInter && bInter) return 1;
-      return 0;
-    });
+    if (tierMap[5]) {
+      tierMap[5].sort((a, b) => {
+        const aInter =
+          String(a.properties?.stage || "").toLowerCase().includes("intermediate") ||
+          String(a.id || "").toLowerCase().includes("intermediate");
+        const bInter =
+          String(b.properties?.stage || "").toLowerCase().includes("intermediate") ||
+          String(b.id || "").toLowerCase().includes("intermediate");
+        if (aInter && !bInter) return -1;
+        if (!aInter && bInter) return 1;
+        return 0;
+      });
+    }
 
-    // Compute Y positions
+    // Sort ProvenanceEvents sequentially
+    if (tierMap[4]) {
+      tierMap[4].sort((a, b) => (a.properties?.sequence || 0) - (b.properties?.sequence || 0));
+    }
+
+    // Compress active tiers so no empty horizontal columns leave dead space
+    const activeTiers = Object.keys(tierMap)
+      .map(Number)
+      .sort((a, b) => a - b);
+
     const nodePositions = {};
-    const CENTER_Y = 205;
-    const SPACING = 160;
+    const CENTER_Y = 230;
+    const Y_SPACING = 155;
+    const X_SPACING = 340;
+    let currentX = 40;
 
-    Object.keys(colMap).forEach((type) => {
-      const list = colMap[type];
-      if (type === "Decision" && list.length === 2) {
-        // Intermediate decision at top (y=60), Final decision at bottom (y=350)
-        nodePositions[list[0].id] = { x: COLUMN_X.Decision, y: 60 };
-        nodePositions[list[1].id] = { x: COLUMN_X.Decision, y: 350 };
-      } else {
-        const startY = CENTER_Y - ((list.length - 1) * SPACING) / 2;
-        list.forEach((n, i) => {
-          nodePositions[n.id] = {
-            x: COLUMN_X[type] !== undefined ? COLUMN_X[type] : COLUMN_X.Other,
-            y: startY + i * SPACING,
-          };
-        });
-      }
+    activeTiers.forEach((tierKey) => {
+      const list = tierMap[tierKey];
+      // If a tier has > 4 nodes (e.g. 8 ProvenanceEvents), split cleanly into 2 sub-columns to avoid narrow vertical stacking
+      const colsNeeded = list.length > 4 ? 2 : 1;
+      const rowsPerCol = Math.ceil(list.length / colsNeeded);
+
+      list.forEach((n, idx) => {
+        const subCol = Math.floor(idx / rowsPerCol);
+        const rowInCol = idx % rowsPerCol;
+        const colItemCount =
+          subCol === colsNeeded - 1 ? list.length - subCol * rowsPerCol : rowsPerCol;
+        const startY = CENTER_Y - ((colItemCount - 1) * Y_SPACING) / 2;
+        nodePositions[n.id] = {
+          x: currentX + subCol * 280,
+          y: startY + rowInCol * Y_SPACING,
+        };
+      });
+
+      currentX += colsNeeded === 2 ? X_SPACING + 260 : X_SPACING;
     });
 
     const matchesQuery = (node) => {
@@ -467,8 +500,10 @@ export default function WorkflowGraph({
     const hoveredSourceId = hoveredEdge ? String(hoveredEdge.source) : null;
     const hoveredTargetId = hoveredEdge ? String(hoveredEdge.target) : null;
 
+    const seenNodeTypes = new Set();
     const formattedNodes = nodes.map((node) => {
       const type = node.type || "Agent";
+      seenNodeTypes.add(type);
       const config = NODE_CONFIG[type] || {
         border: "#64748b",
         bg: "rgba(100, 116, 139, 0.12)",
@@ -478,7 +513,7 @@ export default function WorkflowGraph({
         label: type,
       };
 
-      const pos = nodePositions[node.id] || { x: 60, y: 205 };
+      const pos = nodePositions[node.id] || { x: 40, y: CENTER_Y };
       const isSelected = String(node.id) === String(selectedNodeId);
       const isHighlighted = matchesQuery(node);
       const isEdgeHovered =
@@ -502,8 +537,13 @@ export default function WorkflowGraph({
       };
     });
 
+    // Track corridor counts to stagger overlapping edge labels cleanly
+    const pairBucketCount = {};
+    const seenEdgeTypes = new Set();
+
     const formattedEdges = relationships.map((rel, index) => {
       const edgeId = `edge-${index}-${rel.source}-${rel.target}`;
+      seenEdgeTypes.add(rel.type);
       const relConfig =
         RELATIONSHIP_CONFIG[rel.type] || {
           color: "#5799ed",
@@ -517,26 +557,33 @@ export default function WorkflowGraph({
       const isHovered = edgeId === hoveredEdgeId;
       const isHighlighted = isConnectedToSelected || isHovered;
 
-      // Identify multi-column span: Agent -> Decision
-      const sourceNode = nodes.find((n) => String(n.id) === String(rel.source));
-      const targetNode = nodes.find((n) => String(n.id) === String(rel.target));
-      const isAgentToDecision =
-        sourceNode?.type === "Agent" && targetNode?.type === "Decision";
+      const sPos = nodePositions[rel.source];
+      const tPos = nodePositions[rel.target];
+      const bucketKey = `${Math.round((sPos?.x || 0) / 100)}-${Math.round((tPos?.x || 0) / 100)}`;
+      const bucketIdx = pairBucketCount[bucketKey] || 0;
+      pairBucketCount[bucketKey] = bucketIdx + 1;
 
       let customCenterX = undefined;
       let customLabelX = undefined;
       let customLabelY = undefined;
 
-      if (isAgentToDecision) {
-        // Step vertically in the channel between Agent and Tool (x = 335)
-        customCenterX = 335;
-        // Position label in the clear corridor above or below intermediate nodes
-        const targetPos = nodePositions[rel.target];
-        if (targetPos) {
-          customLabelX = 510;
-          customLabelY = targetPos.y + 50;
+      if (sPos && tPos) {
+        const dx = tPos.x - sPos.x;
+        // Stagger mid-x slightly for parallel edges so labels never pile on top of each other
+        if (Math.abs(dx) > 40) {
+          customCenterX = sPos.x + 240 + (dx - 240) * 0.5 + ((bucketIdx % 3) - 1) * 28;
+        }
+        if (dx > 400) {
+          customLabelX = sPos.x + 240 + (dx - 240) * 0.45;
+          customLabelY = (sPos.y + tPos.y) / 2 + 35 + ((bucketIdx % 3) - 1) * 24;
+        } else if (bucketIdx > 0) {
+          customLabelY = (sPos.y + tPos.y) / 2 + 40 + (bucketIdx % 3) * 22;
         }
       }
+
+      // Hide dense FOLLOWED_BY text labels unless hovered to prevent clutter on large event chains
+      const displayLabel =
+        rel.type === "FOLLOWED_BY" && !isHighlighted ? "" : rel.type;
 
       return {
         id: edgeId,
@@ -545,12 +592,12 @@ export default function WorkflowGraph({
         type: "provenanceEdge",
         sourcePosition: Position.Right,
         targetPosition: Position.Left,
-        label: rel.type,
+        label: displayLabel,
         markerEnd: {
           type: MarkerType.ArrowClosed,
           color: isHighlighted ? "#38bdf8" : relConfig.color,
-          width: 22,
-          height: 22,
+          width: 20,
+          height: 20,
         },
         data: {
           color: relConfig.color,
@@ -566,7 +613,12 @@ export default function WorkflowGraph({
       };
     });
 
-    return { flowNodes: formattedNodes, flowEdges: formattedEdges };
+    return {
+      flowNodes: formattedNodes,
+      flowEdges: formattedEdges,
+      presentNodeTypes: Array.from(seenNodeTypes),
+      presentEdgeTypes: Array.from(seenEdgeTypes),
+    };
   }, [nodes, relationships, selectedNodeId, searchQuery, hoveredEdgeId, theme]);
 
   const handleNodeClick = (_, flowNode) => {
@@ -580,6 +632,16 @@ export default function WorkflowGraph({
       onSelectNode(null);
     }
   };
+
+  const legendNodeEntries =
+    presentNodeTypes.length > 0
+      ? presentNodeTypes.map((t) => [t, NODE_CONFIG[t] || { border: "#64748b", label: t }])
+      : Object.entries(NODE_CONFIG).slice(0, 4);
+
+  const legendEdgeEntries =
+    presentEdgeTypes.length > 0
+      ? presentEdgeTypes.map((t) => [t, RELATIONSHIP_CONFIG[t] || { color: "#5799ed", label: t }])
+      : Object.entries(RELATIONSHIP_CONFIG).slice(0, 4);
 
   return (
     <div
@@ -619,7 +681,7 @@ export default function WorkflowGraph({
             }}
           />
           <strong style={{ color: "var(--text)", fontSize: "15px" }}>
-            No Provenance Graph Nodes
+            No Provenance Graph Records
           </strong>
           <p
             style={{
@@ -628,8 +690,8 @@ export default function WorkflowGraph({
               maxWidth: "420px",
             }}
           >
-            Execute an AI workflow or ingest external agent logs to render
-            directed provenance relationship graphs.
+            Execute an AI workflow or ingest agent execution logs to visualize
+            directed provenance relationships.
           </p>
         </div>
       ) : null}
@@ -644,7 +706,7 @@ export default function WorkflowGraph({
         onEdgeMouseEnter={(_, edge) => setHoveredEdgeId(edge.id)}
         onEdgeMouseLeave={() => setHoveredEdgeId(null)}
         fitView
-        fitViewOptions={{ padding: 0.25 }}
+        fitViewOptions={{ padding: 0.18 }}
         minZoom={0.2}
         maxZoom={2.5}
         nodesDraggable
@@ -657,15 +719,7 @@ export default function WorkflowGraph({
           gap={24}
           size={1.5}
         />
-        <Controls
-          showInteractive={false}
-          style={{
-            background: "var(--panel)",
-            border: "1px solid var(--border)",
-            borderRadius: "8px",
-            overflow: "hidden",
-          }}
-        />
+        <GraphViewportControls nodeCount={nodes.length} />
         <MiniMap
           nodeColor={(node) => {
             const raw = nodes.find((n) => String(n.id) === node.id);
@@ -679,8 +733,8 @@ export default function WorkflowGraph({
             position: "absolute",
             bottom: "14px",
             right: "14px",
-            width: 170,
-            height: 105,
+            width: 160,
+            height: 98,
             background: "var(--panel)",
             borderRadius: "8px",
             border: "1px solid var(--border)",
@@ -689,7 +743,7 @@ export default function WorkflowGraph({
         />
       </ReactFlow>
 
-      {/* Legend overlay: Node categories + Relationship types */}
+      {/* Legend overlay: active node categories + relationship types */}
       <div
         className="graph-legend-overlay"
         style={{
@@ -698,21 +752,20 @@ export default function WorkflowGraph({
           left: "14px",
           display: "flex",
           flexWrap: "wrap",
-          gap: "14px",
+          gap: "12px",
           background: "var(--panel)",
           border: "1px solid var(--border)",
-          padding: "8px 16px",
+          padding: "8px 14px",
           borderRadius: "10px",
           fontSize: "11px",
           zIndex: 10,
           boxShadow: "0 2px 12px rgba(0,0,0,0.12)",
-          maxWidth: "calc(100% - 210px)",
+          maxWidth: "calc(100% - 200px)",
         }}
       >
-        {/* Node Categories */}
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
           <span style={{ fontWeight: 700, color: "var(--subtle)" }}>Nodes:</span>
-          {Object.entries(NODE_CONFIG).map(([type, cfg]) => (
+          {legendNodeEntries.map(([type, cfg]) => (
             <span
               key={type}
               style={{ display: "flex", alignItems: "center", gap: "5px" }}
@@ -733,27 +786,27 @@ export default function WorkflowGraph({
           ))}
         </div>
 
-        {/* Relationship Types */}
         <div
           style={{
             display: "flex",
             alignItems: "center",
-            gap: "10px",
+            gap: "8px",
+            flexWrap: "wrap",
             borderLeft: "1px solid var(--border)",
-            paddingLeft: "12px",
+            paddingLeft: "10px",
           }}
         >
           <span style={{ fontWeight: 700, color: "var(--subtle)" }}>
             Edges:
           </span>
-          {Object.entries(RELATIONSHIP_CONFIG).map(([key, cfg]) => (
+          {legendEdgeEntries.map(([key, cfg]) => (
             <span
               key={key}
               style={{ display: "flex", alignItems: "center", gap: "5px" }}
             >
               <span
                 style={{
-                  width: 14,
+                  width: 12,
                   height: 2.5,
                   background: cfg.color,
                   display: "inline-block",
@@ -774,5 +827,13 @@ export default function WorkflowGraph({
         </div>
       </div>
     </div>
+  );
+}
+
+export default function WorkflowGraph(props) {
+  return (
+    <ReactFlowProvider>
+      <WorkflowGraphInner {...props} />
+    </ReactFlowProvider>
   );
 }

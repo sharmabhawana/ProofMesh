@@ -180,7 +180,7 @@ def login_user(
 ):
     """
     Authenticate user via OAuth2 password grant.
-    Enforces rate limiting, constant-time verification, and checks active account status.
+    Enforces rate limiting, constant-time verification, active status, and portal role scoping.
     """
     client_ip = get_client_ip(request)
     if not login_rate_limiter.is_allowed(client_ip):
@@ -209,13 +209,54 @@ def login_user(
             detail="Your account has been disabled. Contact an administrator."
         )
 
-    token = create_access_token(user["id"])
+    # Role-aware portal verification: reject misrouted logins
+    requested_scopes = form_data.scopes or []
+    if "admin" in requested_scopes:
+        if user["role"] != "admin":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access Denied: Account '{user['username']}' possesses standard user privileges and is not authorized to sign in through the Admin Portal. Please use User Sign In.",
+            )
+    elif "user" in requested_scopes:
+        if user["role"] == "admin":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access Restricted: Account '{user['username']}' is an Administrator. Please use the Admin Portal tab to sign in.",
+            )
+
+    token = create_access_token(user["id"], role=user["role"])
 
     return {
         "access_token": token,
         "token_type": "bearer",
         "user": public_user(user)
     }
+
+
+@router.post("/admin/login")
+def login_admin(
+    request: Request,
+    form_data: OAuth2PasswordRequestForm = Depends(),
+):
+    """
+    Dedicated Admin Portal login endpoint: strictly requires role='admin'.
+    Rejects ordinary user accounts with HTTP 403.
+    """
+    form_data.scopes = ["admin"]
+    return login_user(request=request, form_data=form_data)
+
+
+@router.post("/user/login")
+def login_standard_user(
+    request: Request,
+    form_data: OAuth2PasswordRequestForm = Depends(),
+):
+    """
+    Dedicated User Portal login endpoint: strictly requires role='user'.
+    Rejects administrator accounts with HTTP 403, advising them to use the Admin Portal.
+    """
+    form_data.scopes = ["user"]
+    return login_user(request=request, form_data=form_data)
 
 
 @router.post("/logout")

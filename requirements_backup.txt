@@ -1,7 +1,0 @@
-langchain
-langchain-core
-langchain-google-genai
-python-dotenv
-neo4j
-fastapi
-uvicorn

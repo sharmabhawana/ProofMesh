@@ -1,31 +1,41 @@
 import { useState, useEffect, useMemo } from "react";
 import {
   Search,
-  Filter,
   Eye,
   Database,
-  Terminal,
   Activity,
-  Layers,
-  Calendar,
   X,
-  RotateCw,
+  RefreshCw,
   ChevronLeft,
   ChevronRight,
   ArrowUpDown,
-  ShieldCheck,
-  Cpu,
   FileCode,
 } from "lucide-react";
 import dashboardService from "../services/dashboardService";
 
+const LIVE_LEDGER_ID = "__LIVE_PROVENANCE_LEDGER__";
+
+const EVENT_BADGE_STYLES = {
+  MODEL_DETAILS: { bg: "rgba(59, 130, 246, 0.14)", color: "#60a5fa", border: "rgba(59, 130, 246, 0.35)" },
+  LLM_CALL_START: { bg: "rgba(139, 92, 246, 0.14)", color: "#a78bfa", border: "rgba(139, 92, 246, 0.35)" },
+  TOOL_START: { bg: "rgba(245, 158, 11, 0.14)", color: "#fbbf24", border: "rgba(245, 158, 11, 0.35)" },
+  TOOL_END: { bg: "rgba(20, 184, 166, 0.14)", color: "#2dd4bf", border: "rgba(20, 184, 166, 0.35)" },
+  EVIDENCE_CAPTURED: { bg: "rgba(6, 182, 212, 0.14)", color: "#22d3ee", border: "rgba(6, 182, 212, 0.35)" },
+  LLM_CALL_END: { bg: "rgba(16, 185, 129, 0.14)", color: "#34d399", border: "rgba(16, 185, 129, 0.35)" },
+  INTERMEDIATE_DECISION: { bg: "rgba(168, 85, 247, 0.14)", color: "#c084fc", border: "rgba(168, 85, 247, 0.35)" },
+  DECISION: { bg: "rgba(16, 185, 129, 0.18)", color: "#10b981", border: "rgba(16, 185, 129, 0.45)" },
+  AGENT_STEP: { bg: "rgba(148, 163, 184, 0.14)", color: "#94a3b8", border: "rgba(148, 163, 184, 0.35)" },
+};
+
 export default function AgentDataExplorer() {
   const [uploads, setUploads] = useState([]);
-  const [selectedUploadId, setSelectedUploadId] = useState("");
+  const [liveLedgerCount, setLiveLedgerCount] = useState(0);
+  const [selectedUploadId, setSelectedUploadId] = useState(LIVE_LEDGER_ID);
   const [events, setEvents] = useState([]);
   const [loadingUploads, setLoadingUploads] = useState(false);
   const [loadingEvents, setLoadingEvents] = useState(false);
   const [error, setError] = useState(null);
+  const [lastUpdated, setLastUpdated] = useState(null);
 
   // Filters and search
   const [searchTerm, setSearchTerm] = useState("");
@@ -42,18 +52,32 @@ export default function AgentDataExplorer() {
   const [selectedEvent, setSelectedEvent] = useState(null);
   const [modalTab, setModalTab] = useState("overview"); // "overview" or "raw"
 
-  // 1. Load user uploads
+  // 1. Load user uploads & live ledger summary
   const loadUploads = async () => {
     setLoadingUploads(true);
     setError(null);
     try {
-      const list = await dashboardService.getUploads();
+      const [list, liveEvents] = await Promise.all([
+        dashboardService.getUploads(),
+        dashboardService.getLiveProvenanceEvents().catch(() => []),
+      ]);
       setUploads(list || []);
-      if (list && list.length > 0) {
-        // If current selection is invalid or not set, select first
-        if (!selectedUploadId || !list.some((u) => u.upload_id === selectedUploadId)) {
+      const liveLen = Array.isArray(liveEvents) ? liveEvents.length : 0;
+      setLiveLedgerCount(liveLen);
+      setLastUpdated(new Date());
+
+      if (!selectedUploadId) {
+        if (liveLen > 0) {
+          setSelectedUploadId(LIVE_LEDGER_ID);
+        } else if (list && list.length > 0) {
           setSelectedUploadId(list[0].upload_id);
         }
+      } else if (
+        selectedUploadId !== LIVE_LEDGER_ID &&
+        list &&
+        !list.some((u) => u.upload_id === selectedUploadId)
+      ) {
+        setSelectedUploadId(liveLen > 0 ? LIVE_LEDGER_ID : list[0]?.upload_id || "");
       }
     } catch (err) {
       console.error("Failed to load uploads for explorer:", err);
@@ -64,7 +88,46 @@ export default function AgentDataExplorer() {
   };
 
   useEffect(() => {
-    loadUploads();
+    let active = true;
+    Promise.all([
+      dashboardService.getUploads(),
+      dashboardService.getLiveProvenanceEvents().catch(() => []),
+    ])
+      .then(([list, liveEvents]) => {
+        if (!active) return;
+        setUploads(list || []);
+        const liveLen = Array.isArray(liveEvents) ? liveEvents.length : 0;
+        setLiveLedgerCount(liveLen);
+        setLastUpdated(new Date());
+        setError(null);
+
+        setSelectedUploadId((prev) => {
+          if (!prev) {
+            if (liveLen > 0) return LIVE_LEDGER_ID;
+            if (list && list.length > 0) return list[0].upload_id;
+            return prev;
+          }
+          if (
+            prev !== LIVE_LEDGER_ID &&
+            list &&
+            !list.some((u) => u.upload_id === prev)
+          ) {
+            return liveLen > 0 ? LIVE_LEDGER_ID : list[0]?.upload_id || "";
+          }
+          return prev;
+        });
+      })
+      .catch((err) => {
+        if (!active) return;
+        console.error("Failed to load uploads for explorer:", err);
+        setError("Failed to load datasets. Please verify your connection.");
+      })
+      .finally(() => {
+        if (active) setLoadingUploads(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   // 2. Load events whenever selectedUploadId changes
@@ -76,12 +139,16 @@ export default function AgentDataExplorer() {
     setLoadingEvents(true);
     setError(null);
     try {
-      const evs = await dashboardService.getUploadEvents(uploadId);
+      const evs =
+        uploadId === LIVE_LEDGER_ID
+          ? await dashboardService.getLiveProvenanceEvents()
+          : await dashboardService.getUploadEvents(uploadId);
       setEvents(Array.isArray(evs) ? evs : []);
+      setLastUpdated(new Date());
       setCurrentPage(1);
     } catch (err) {
       console.error("Failed to load events for upload:", err);
-      setError("Failed to retrieve events for the selected dataset.");
+      setError("Failed to retrieve events for the selected source.");
       setEvents([]);
     } finally {
       setLoadingEvents(false);
@@ -89,9 +156,32 @@ export default function AgentDataExplorer() {
   };
 
   useEffect(() => {
-    if (selectedUploadId) {
-      loadEvents(selectedUploadId);
-    }
+    if (!selectedUploadId) return;
+    let active = true;
+    const req =
+      selectedUploadId === LIVE_LEDGER_ID
+        ? dashboardService.getLiveProvenanceEvents()
+        : dashboardService.getUploadEvents(selectedUploadId);
+    req
+      .then((evs) => {
+        if (!active) return;
+        setEvents(Array.isArray(evs) ? evs : []);
+        setLastUpdated(new Date());
+        setCurrentPage(1);
+        setError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        console.error("Failed to load events for upload:", err);
+        setError("Failed to retrieve events for the selected source.");
+        setEvents([]);
+      })
+      .finally(() => {
+        if (active) setLoadingEvents(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [selectedUploadId]);
 
   // Extract unique filters from events
@@ -168,7 +258,10 @@ export default function AgentDataExplorer() {
     return filteredEvents.slice(start, start + pageSize);
   }, [filteredEvents, currentPage, pageSize]);
 
-  const selectedUpload = uploads.find((u) => u.upload_id === selectedUploadId);
+  const isLiveLedger = selectedUploadId === LIVE_LEDGER_ID;
+  const selectedUpload = isLiveLedger ? null : uploads.find((u) => u.upload_id === selectedUploadId);
+
+  const formatEventCount = (count) => `${count} ${count === 1 ? "event" : "events"}`;
 
   return (
     <div className="page">
@@ -178,23 +271,28 @@ export default function AgentDataExplorer() {
           <span className="badge">Telemetry & Execution Trace</span>
           <h2>Agent Data Explorer</h2>
           <p>
-            Filter, search, and deeply inspect observable AI-agent execution traces, tool inputs and
-            outputs, captured evidence, and decision chains.
+            Inspect live 8-stage autonomous workflow provenance traces and uploaded dataset records,
+            including model details, tool calls, captured evidence, and decisions.
           </p>
         </div>
-        <div style={{ display: "flex", gap: "10px" }}>
+        <div style={{ display: "flex", gap: "12px", alignItems: "center", flexWrap: "wrap" }}>
+          {lastUpdated && (
+            <span style={{ fontSize: "11px", color: "var(--muted)" }}>
+              Updated {lastUpdated.toLocaleTimeString()}
+            </span>
+          )}
           <button
             type="button"
-            className="button"
+            className="button button-secondary"
             onClick={() => {
               loadUploads();
               if (selectedUploadId) loadEvents(selectedUploadId);
             }}
             disabled={loadingUploads || loadingEvents}
-            title="Refresh datasets and events"
+            title="Refresh provenance ledger and uploaded datasets"
           >
-            <RotateCw size={14} className={loadingEvents ? "spin" : ""} />
-            <span>Refresh</span>
+            <RefreshCw size={16} className={loadingEvents || loadingUploads ? "spin" : ""} />
+            <span>{loadingEvents || loadingUploads ? "Refreshing..." : "Refresh"}</span>
           </button>
         </div>
       </div>
@@ -211,7 +309,7 @@ export default function AgentDataExplorer() {
           {/* Active Dataset */}
           <div style={{ flex: "1 1 280px" }}>
             <label style={{ fontSize: "11px", fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", display: "block", marginBottom: "6px" }}>
-              Active Ingested Dataset:
+              Active Provenance Source:
             </label>
             <select
               value={selectedUploadId}
@@ -219,15 +317,14 @@ export default function AgentDataExplorer() {
               style={{ width: "100%", height: "38px" }}
               disabled={loadingUploads}
             >
-              {uploads.length === 0 ? (
-                <option value="">No Uploaded Datasets Found</option>
-              ) : (
-                uploads.map((u) => (
-                  <option key={u.upload_id} value={u.upload_id}>
-                    {u.original_filename} ({u.total_events} events)
-                  </option>
-                ))
-              )}
+              <option value={LIVE_LEDGER_ID}>
+                Live Agent Provenance Ledger ({formatEventCount(liveLedgerCount)})
+              </option>
+              {uploads.map((u) => (
+                <option key={u.upload_id} value={u.upload_id}>
+                  {u.original_filename} ({formatEventCount(u.total_events)})
+                </option>
+              ))}
             </select>
           </div>
 
@@ -319,14 +416,14 @@ export default function AgentDataExplorer() {
               style={{ height: "38px" }}
               title="Toggle sequence / timestamp sort order"
             >
-              <ArrowUpDown size={14} />
+              <ArrowUpDown size={16} />
               <span>{sortOrder === "asc" ? "Oldest First" : "Newest First"}</span>
             </button>
           </div>
         </div>
 
-        {/* Dataset Metadata Bar */}
-        {selectedUpload && (
+        {/* Dataset / Ledger Metadata Bar */}
+        {(selectedUpload || isLiveLedger) && (
           <div
             style={{
               display: "flex",
@@ -343,21 +440,40 @@ export default function AgentDataExplorer() {
           >
             <div style={{ display: "flex", gap: "16px", flexWrap: "wrap" }}>
               <span>
-                Upload ID: <code style={{ color: "var(--text)" }}>{selectedUpload.upload_id}</code>
+                Source:{" "}
+                <code style={{ color: "var(--text)" }}>
+                  {isLiveLedger ? "provenance_logs.json (Live AI Agent Ledger)" : selectedUpload.upload_id}
+                </code>
               </span>
               <span>
-                Total Ingested: <strong style={{ color: "var(--text)" }}>{selectedUpload.total_events}</strong> events
+                Total Recorded:{" "}
+                <strong style={{ color: "var(--text)" }}>
+                  {formatEventCount(isLiveLedger ? events.length : selectedUpload.total_events)}
+                </strong>
               </span>
               <span>
-                Agents: <strong style={{ color: "var(--text)" }}>{selectedUpload.total_agents}</strong>
+                Agents:{" "}
+                <strong style={{ color: "var(--text)" }}>
+                  {isLiveLedger ? Math.max(agents.length, 1) : selectedUpload.total_agents}
+                </strong>
               </span>
               <span>
-                Workflows: <strong style={{ color: "var(--text)" }}>{selectedUpload.total_workflows}</strong>
+                Workflows:{" "}
+                <strong style={{ color: "var(--text)" }}>
+                  {isLiveLedger ? Math.max(workflows.length, 1) : selectedUpload.total_workflows}
+                </strong>
               </span>
             </div>
             <div>
-              Showing <strong style={{ color: "var(--text)" }}>{filteredEvents.length}</strong> matching records
+              Showing <strong style={{ color: "var(--text)" }}>{filteredEvents.length}</strong> matching{" "}
+              {filteredEvents.length === 1 ? "record" : "records"}
             </div>
+          </div>
+        )}
+        {selectedUpload && events.length === 1 && events[0]?.event_type === "AGENT_STEP" && (
+          <div style={{ marginTop: "8px", fontSize: "11px", color: "var(--muted)" }}>
+            Note: Tabular CSV/dataset uploads normalize one data row per <code>AGENT_STEP</code> record. Select{" "}
+            <strong>Live Agent Provenance Ledger</strong> above to inspect the 8-event Gemini workflow trace.
           </div>
         )}
       </div>
@@ -366,8 +482,8 @@ export default function AgentDataExplorer() {
       <div className="panel" style={{ padding: 0, overflow: "hidden", marginBottom: "20px" }}>
         {loadingEvents ? (
           <div style={{ padding: "60px 20px", textAlign: "center", color: "var(--muted)" }}>
-            <RotateCw size={24} className="spin" style={{ margin: "0 auto 12px", display: "block", color: "var(--accent)" }} />
-            <div>Retrieving and normalizing dataset events...</div>
+            <RefreshCw size={24} className="spin" style={{ margin: "0 auto 12px", display: "block", color: "var(--accent)" }} />
+            <div>Retrieving and normalizing provenance events...</div>
           </div>
         ) : filteredEvents.length === 0 ? (
           <div style={{ padding: "60px 20px", textAlign: "center", color: "var(--muted)" }}>
@@ -432,15 +548,29 @@ export default function AgentDataExplorer() {
                     <tr key={ev.event_id || idx}>
                       <td style={{ color: "var(--muted)", fontWeight: 600 }}>{seqNum}</td>
                       <td>
-                        <span className="badge" style={{ fontSize: "10px", fontWeight: 700 }}>
-                          {eventType}
-                        </span>
+                        {(() => {
+                          const bStyle = EVENT_BADGE_STYLES[eventType] || EVENT_BADGE_STYLES.AGENT_STEP;
+                          return (
+                            <span
+                              className="badge"
+                              style={{
+                                fontSize: "10px",
+                                fontWeight: 700,
+                                background: bStyle.bg,
+                                color: bStyle.color,
+                                border: `1px solid ${bStyle.border}`,
+                              }}
+                            >
+                              {eventType}
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td>
                         <div style={{ fontWeight: 650, color: "var(--text)" }}>{agentName}</div>
-                        {modelName && (
-                          <div style={{ fontSize: "11px", color: "var(--muted)" }}>{modelName}</div>
-                        )}
+                        <div style={{ fontSize: "11px", color: modelName ? "var(--muted)" : "var(--subtle)" }}>
+                          {modelName || ev.metadata?.model || "No LLM model invoked"}
+                        </div>
                       </td>
                       <td>
                         {toolName ? (
@@ -467,7 +597,7 @@ export default function AgentDataExplorer() {
                           }}
                           title="View detailed event telemetry"
                         >
-                          <Eye size={13} />
+                          <Eye size={16} />
                           <span>Inspect</span>
                         </button>
                       </td>
@@ -522,7 +652,7 @@ export default function AgentDataExplorer() {
                 disabled={currentPage <= 1}
                 onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
               >
-                <ChevronLeft size={14} />
+                <ChevronLeft size={16} />
                 <span>Previous</span>
               </button>
               <button
@@ -532,7 +662,7 @@ export default function AgentDataExplorer() {
                 onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
               >
                 <span>Next</span>
-                <ChevronRight size={14} />
+                <ChevronRight size={16} />
               </button>
             </div>
           </div>
@@ -600,7 +730,7 @@ export default function AgentDataExplorer() {
                 className={`button button-sm ${modalTab === "overview" ? "button-primary" : "button-secondary"}`}
                 onClick={() => setModalTab("overview")}
               >
-                <Activity size={13} />
+                <Activity size={16} />
                 <span>Normalized Details</span>
               </button>
               <button
@@ -608,7 +738,7 @@ export default function AgentDataExplorer() {
                 className={`button button-sm ${modalTab === "raw" ? "button-primary" : "button-secondary"}`}
                 onClick={() => setModalTab("raw")}
               >
-                <FileCode size={13} />
+                <FileCode size={16} />
                 <span>Raw JSON</span>
               </button>
             </div>

@@ -38,18 +38,36 @@ LOG_FILE = Path("provenance_logs.json")
 
 class Neo4jProvenanceLoader:
 
-    def __init__(self):
+    def __init__(self, uri=None, username=None, password=None, database=None):
+        self.uri = uri or URI
+        self.username = username or USERNAME
+        self.password = password or PASSWORD
+        self.database = database or DATABASE
 
-        if not PASSWORD:
+        if not self.password:
             raise ValueError(
                 "NEO4J_PASSWORD is missing. "
                 "Add your Neo4j password to the .env file."
             )
 
         self.driver = GraphDatabase.driver(
-            URI,
-            auth=(USERNAME, PASSWORD)
+            self.uri,
+            auth=(self.username, self.password)
         )
+
+    def get_session(self):
+        """Return a session configured for cloud AuraDB (default instance session) or local database."""
+        from urllib.parse import urlparse
+        parsed = urlparse(self.uri)
+        is_cloud = parsed.scheme in ("neo4j+s", "bolt+s", "neo4j+ssc", "bolt+ssc") or (
+            parsed.hostname and "databases.neo4j.io" in parsed.hostname
+        )
+        if is_cloud:
+            return self.driver.session()
+        elif self.database:
+            return self.driver.session(database=self.database)
+        else:
+            return self.driver.session()
 
     # --------------------------------------------------------
     # Connection
@@ -67,10 +85,16 @@ class Neo4jProvenanceLoader:
             "CREATE CONSTRAINT agent_id_unique IF NOT EXISTS FOR (a:Agent) REQUIRE a.agent_id IS UNIQUE",
             "CREATE CONSTRAINT tool_id_unique IF NOT EXISTS FOR (t:Tool) REQUIRE t.tool_id IS UNIQUE",
             "CREATE CONSTRAINT source_id_unique IF NOT EXISTS FOR (s:DataSource) REQUIRE s.source_id IS UNIQUE",
+            "CREATE CONSTRAINT dataset_id_unique IF NOT EXISTS FOR (d:Dataset) REQUIRE d.dataset_id IS UNIQUE",
             "CREATE CONSTRAINT decision_id_unique IF NOT EXISTS FOR (d:Decision) REQUIRE d.decision_id IS UNIQUE",
+            "CREATE CONSTRAINT workflow_id_unique IF NOT EXISTS FOR (w:Workflow) REQUIRE w.workflow_id IS UNIQUE",
+            "CREATE CONSTRAINT request_id_unique IF NOT EXISTS FOR (u:UserRequest) REQUIRE u.request_id IS UNIQUE",
+            "CREATE CONSTRAINT model_name_unique IF NOT EXISTS FOR (m:Model) REQUIRE m.model_name IS UNIQUE",
+            "CREATE CONSTRAINT evidence_id_unique IF NOT EXISTS FOR (e:Evidence) REQUIRE e.evidence_id IS UNIQUE",
+            "CREATE CONSTRAINT event_id_unique IF NOT EXISTS FOR (p:ProvenanceEvent) REQUIRE p.event_id IS UNIQUE",
         ]
         try:
-            with self.driver.session(database=DATABASE) as session:
+            with self.get_session() as session:
                 for query in constraints:
                     try:
                         session.run(query)
@@ -127,9 +151,7 @@ class Neo4jProvenanceLoader:
         RETURN a
         """
 
-        with self.driver.session(
-            database=DATABASE
-        ) as session:
+        with self.get_session() as session:
 
             session.run(
                 query,
@@ -151,9 +173,7 @@ class Neo4jProvenanceLoader:
         RETURN t
         """
 
-        with self.driver.session(
-            database=DATABASE
-        ) as session:
+        with self.get_session() as session:
 
             session.run(
                 query,
@@ -175,9 +195,7 @@ class Neo4jProvenanceLoader:
         RETURN s
         """
 
-        with self.driver.session(
-            database=DATABASE
-        ) as session:
+        with self.get_session() as session:
 
             session.run(
                 query,
@@ -203,9 +221,7 @@ class Neo4jProvenanceLoader:
         RETURN d
         """
 
-        with self.driver.session(
-            database=DATABASE
-        ) as session:
+        with self.get_session() as session:
 
             session.run(
                 query,
@@ -215,9 +231,134 @@ class Neo4jProvenanceLoader:
                 event_id=event_id
             )
 
+    def create_workflow(self, workflow_id, name, status="completed", user_id=None):
+        query = """
+        MERGE (w:Workflow {workflow_id: $workflow_id})
+        SET w.name = $name,
+            w.status = $status,
+            w.user_id = $user_id
+        RETURN w
+        """
+        with self.get_session() as session:
+            session.run(query, workflow_id=workflow_id, name=name, status=status, user_id=user_id)
+
+    def create_user_request(self, request_id, query_text, timestamp=None):
+        query = """
+        MERGE (u:UserRequest {request_id: $request_id})
+        SET u.query = $query,
+            u.timestamp = $timestamp
+        RETURN u
+        """
+        with self.get_session() as session:
+            session.run(query, request_id=request_id, query=query_text, timestamp=timestamp)
+
+    def create_dataset(self, dataset_id, name, sha256=None, verification_status="UNVERIFIED"):
+        query = """
+        MERGE (d:Dataset {dataset_id: $dataset_id})
+        SET d.name = $name,
+            d.sha256 = $sha256,
+            d.verification_status = $verification_status
+        RETURN d
+        """
+        with self.get_session() as session:
+            session.run(query, dataset_id=dataset_id, name=name, sha256=sha256, verification_status=verification_status)
+
+    def create_model(self, model_name, provider="Google Gemini"):
+        query = """
+        MERGE (m:Model {model_name: $model_name})
+        SET m.provider = $provider
+        RETURN m
+        """
+        with self.get_session() as session:
+            session.run(query, model_name=model_name, provider=provider)
+
+    def create_evidence(self, evidence_id, content, source_id=None):
+        query = """
+        MERGE (e:Evidence {evidence_id: $evidence_id})
+        SET e.content = $content,
+            e.source_id = $source_id
+        RETURN e
+        """
+        with self.get_session() as session:
+            session.run(query, evidence_id=evidence_id, content=str(content)[:250], source_id=source_id)
+
+    def create_provenance_event(self, event_id, sequence, event_type, timestamp=None):
+        query = """
+        MERGE (p:ProvenanceEvent {event_id: $event_id})
+        SET p.sequence = $sequence,
+            p.event_type = $event_type,
+            p.timestamp = $timestamp
+        RETURN p
+        """
+        with self.get_session() as session:
+            session.run(query, event_id=event_id, sequence=sequence, event_type=event_type, timestamp=timestamp)
+
     # ========================================================
     # CREATE RELATIONSHIPS
     # ========================================================
+
+    def connect_user_request_workflow(self, request_id, workflow_id):
+        query = """
+        MATCH (u:UserRequest {request_id: $request_id})
+        MATCH (w:Workflow {workflow_id: $workflow_id})
+        MERGE (u)-[:SUBMITTED]->(w)
+        """
+        with self.get_session() as session:
+            session.run(query, request_id=request_id, workflow_id=workflow_id)
+
+    def connect_workflow_agent(self, workflow_id, agent_id):
+        query = """
+        MATCH (w:Workflow {workflow_id: $workflow_id})
+        MATCH (a:Agent {agent_id: $agent_id})
+        MERGE (w)-[:EXECUTED]->(a)
+        """
+        with self.get_session() as session:
+            session.run(query, workflow_id=workflow_id, agent_id=agent_id)
+
+    def connect_agent_dataset(self, agent_id, dataset_id):
+        query = """
+        MATCH (a:Agent {agent_id: $agent_id})
+        MATCH (d:Dataset {dataset_id: $dataset_id})
+        MERGE (a)-[:USED_DATASET]->(d)
+        """
+        with self.get_session() as session:
+            session.run(query, agent_id=agent_id, dataset_id=dataset_id)
+
+    def connect_dataset_source(self, dataset_id, source_id):
+        query = """
+        MATCH (d:Dataset {dataset_id: $dataset_id})
+        MATCH (s:DataSource {source_id: $source_id})
+        MERGE (d)-[:PROVIDED_BY]->(s)
+        """
+        with self.get_session() as session:
+            session.run(query, dataset_id=dataset_id, source_id=source_id)
+
+    def connect_tool_evidence(self, tool_id, evidence_id):
+        query = """
+        MATCH (t:Tool {tool_id: $tool_id})
+        MATCH (e:Evidence {evidence_id: $evidence_id})
+        MERGE (t)-[:GENERATED_EVIDENCE]->(e)
+        """
+        with self.get_session() as session:
+            session.run(query, tool_id=tool_id, evidence_id=evidence_id)
+
+    def connect_evidence_decision(self, evidence_id, decision_id):
+        query = """
+        MATCH (e:Evidence {evidence_id: $evidence_id})
+        MATCH (d:Decision {decision_id: $decision_id})
+        MERGE (e)-[:INFLUENCED]->(d)
+        """
+        with self.get_session() as session:
+            session.run(query, evidence_id=evidence_id, decision_id=decision_id)
+
+    def connect_event_sequence(self, prev_event_id, next_event_id):
+        query = """
+        MATCH (p1:ProvenanceEvent {event_id: $prev_event_id})
+        MATCH (p2:ProvenanceEvent {event_id: $next_event_id})
+        MERGE (p1)-[:FOLLOWED_BY]->(p2)
+        """
+        with self.get_session() as session:
+            session.run(query, prev_event_id=prev_event_id, next_event_id=next_event_id)
 
     def connect_agent_tool(
         self,
@@ -232,9 +373,7 @@ class Neo4jProvenanceLoader:
         MERGE (a)-[:USED_TOOL]->(t)
         """
 
-        with self.driver.session(
-            database=DATABASE
-        ) as session:
+        with self.get_session() as session:
 
             session.run(
                 query,
@@ -257,9 +396,7 @@ class Neo4jProvenanceLoader:
         MERGE (t)-[:RETRIEVED_FROM]->(s)
         """
 
-        with self.driver.session(
-            database=DATABASE
-        ) as session:
+        with self.get_session() as session:
 
             session.run(
                 query,
@@ -282,9 +419,7 @@ class Neo4jProvenanceLoader:
         MERGE (s)-[:INFLUENCED]->(d)
         """
 
-        with self.driver.session(
-            database=DATABASE
-        ) as session:
+        with self.get_session() as session:
 
             session.run(
                 query,
@@ -307,9 +442,7 @@ class Neo4jProvenanceLoader:
         MERGE (a)-[:MADE_DECISION]->(d)
         """
 
-        with self.driver.session(
-            database=DATABASE
-        ) as session:
+        with self.get_session() as session:
 
             session.run(
                 query,
@@ -329,9 +462,32 @@ class Neo4jProvenanceLoader:
 
         decision_id = None
 
+        for event in events:
+            ev_id = str(event.get("event_id") or "")
+            ev_type = event.get("event_type", "EVENT")
+            ev_seq = event.get("sequence", 0)
+            ev_ts = event.get("timestamp")
+            if ev_id:
+                try:
+                    self.create_provenance_event(ev_id, ev_seq, ev_type, ev_ts)
+                except Exception:
+                    pass
+
+        # ----------------------------------------------------
+        # Connect sequential events
+        # ----------------------------------------------------
+        for i in range(len(events) - 1):
+            e1 = str(events[i].get("event_id") or "")
+            e2 = str(events[i + 1].get("event_id") or "")
+            if e1 and e2:
+                try:
+                    self.connect_event_sequence(e1, e2)
+                except Exception:
+                    pass
+
         # ----------------------------------------------------
         # PASS 1
-        # Create Agent, Tool and DataSource nodes
+        # Create Workflow, UserRequest, Agent, Tool, Evidence and DataSource nodes
         # ----------------------------------------------------
 
         for event in events:
@@ -357,6 +513,24 @@ class Neo4jProvenanceLoader:
                 "metadata",
                 {}
             )
+
+            workflow_id = metadata.get("workflow_id")
+            if workflow_id:
+                try:
+                    self.create_workflow(workflow_id, name=f"Workflow-{workflow_id}")
+                    self.connect_workflow_agent(workflow_id, agent_name)
+                except Exception:
+                    pass
+
+            if event_type == "USER_REQUEST":
+                req_id = f"req_{event.get('event_id', workflow_id or '0')}"
+                query_txt = str(event.get("input") or "")
+                try:
+                    self.create_user_request(req_id, query_txt, event.get("timestamp"))
+                    if workflow_id:
+                        self.connect_user_request_workflow(req_id, workflow_id)
+                except Exception:
+                    pass
 
             # =================================================
             # AGENT
@@ -439,6 +613,15 @@ class Neo4jProvenanceLoader:
                             tool_id=tool_name,
                             source_id=source_id
                         )
+
+                    evidence_id = f"ev_{event.get('event_id', source_id)}"
+                    out_content = event.get("output", "")
+                    try:
+                        self.create_evidence(evidence_id, out_content, source_id)
+                        if tool_name:
+                            self.connect_tool_evidence(tool_name, evidence_id)
+                    except Exception:
+                        pass
 
         # ----------------------------------------------------
         # PASS 2

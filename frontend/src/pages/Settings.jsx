@@ -1,24 +1,19 @@
 import { useState } from "react";
 import {
-  Settings as SettingsIcon,
   User,
-  Shield,
-  Key,
   Globe,
   Sun,
   Moon,
   Trash2,
   LogOut,
-  CheckCircle2,
-  AlertCircle,
 } from "lucide-react";
-import { useAuth } from "../context/AuthContext";
-import { useTheme } from "../context/ThemeContext";
+import { useAuth } from "../context/useAuth";
+import { useTheme } from "../context/useTheme";
 import { API_BASE_URL } from "../services/api";
 
 export default function Settings() {
   const { user, logout } = useAuth();
-  const { theme, toggleTheme, setTheme } = useTheme();
+  const { theme, setTheme } = useTheme();
   const [cacheCleared, setCacheCleared] = useState(false);
 
   const handleClearCache = () => {

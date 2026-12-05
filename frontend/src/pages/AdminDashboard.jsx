@@ -1,8 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
 import {
-  ShieldAlert,
-  Users,
-  ShieldCheck,
   UserCheck,
   UserX,
   RefreshCw,
@@ -11,19 +8,19 @@ import {
   CheckCircle2,
   Lock,
 } from "lucide-react";
-import { useAuth } from "../context/AuthContext";
+import { useAuth } from "../context/useAuth";
 import dashboardService from "../services/dashboardService";
 import LoadingState from "../components/LoadingState";
-import ErrorState from "../components/ErrorState";
 
 export default function AdminDashboard() {
   const { user } = useAuth();
   const [users, setUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => user?.role === "admin");
   const [error, setError] = useState(null);
   const [actionSuccess, setActionSuccess] = useState(null);
   const [updatingId, setUpdatingId] = useState(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [lastUpdated, setLastUpdated] = useState(null);
 
   const fetchUsers = useCallback(async () => {
     setLoading(true);
@@ -31,6 +28,7 @@ export default function AdminDashboard() {
     try {
       const data = await dashboardService.getAdminUsers();
       setUsers(data.users || []);
+      setLastUpdated(new Date());
     } catch (err) {
       const detail =
         err?.response?.data?.detail ||
@@ -42,8 +40,30 @@ export default function AdminDashboard() {
   }, []);
 
   useEffect(() => {
-    fetchUsers();
-  }, [fetchUsers]);
+    if (user?.role !== "admin") return;
+    let active = true;
+    dashboardService
+      .getAdminUsers()
+      .then((data) => {
+        if (!active) return;
+        setUsers(data.users || []);
+        setLastUpdated(new Date());
+        setError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        const detail =
+          err?.response?.data?.detail ||
+          "Failed to retrieve operator accounts from the administrative directory.";
+        setError(detail);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.role]);
 
   const handleToggleStatus = async (targetUser) => {
     if (targetUser.id === user?.id) {
@@ -163,16 +183,24 @@ export default function AdminDashboard() {
           </p>
         </div>
 
-        <button
-          type="button"
-          className="button button-secondary"
-          onClick={fetchUsers}
-          disabled={loading}
-          style={{ height: "38px" }}
-        >
-          <RefreshCw size={14} className={loading ? "spin" : ""} />
-          <span>Refresh Directory</span>
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+          {lastUpdated && (
+            <span style={{ fontSize: "11px", color: "var(--muted)" }}>
+              Updated {lastUpdated.toLocaleTimeString()}
+            </span>
+          )}
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={fetchUsers}
+            disabled={loading}
+            style={{ height: "38px" }}
+            title="Reload registered operator accounts from database"
+          >
+            <RefreshCw size={14} className={loading ? "spin" : ""} />
+            <span>{loading ? "Refreshing..." : "Refresh Directory"}</span>
+          </button>
+        </div>
       </div>
 
       {/* Action / Error Alerts */}

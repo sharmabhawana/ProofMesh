@@ -17,12 +17,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel
 
 from auth.models import Upload, Report
 from auth.db_session import get_db_session
 from auth.security import get_current_user
+from source_traceability import (
+    verify_github_dataset_source,
+    verify_universal_dataset_source,
+    compare_dataset_fingerprints,
+    register_dataset_source_in_neo4j,
+)
 
 router = APIRouter(prefix="/api/uploads", tags=["Uploads"])
 
@@ -131,12 +137,27 @@ def normalize_event(ev: dict, index: int, upload_id: str) -> dict:
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def upload_agent_data(
     file: UploadFile = File(...),
+    source_type: Optional[str] = Form(None),
+    source_url: Optional[str] = Form(None),
+    dataset_name: Optional[str] = Form(None),
+    declared_origin: Optional[str] = Form(None),
+    github_file_url: Optional[str] = Form(None),
+    github_repo_url: Optional[str] = Form(None),
+    file_path_in_repo: Optional[str] = Form(None),
+    branch_or_commit: Optional[str] = Form(None),
+    file_url: Optional[str] = Form(None),  # backward compatibility alias
+    dataset_version: Optional[str] = Form(None),
+    dataset_description: Optional[str] = Form(None),
+    dataset_type: Optional[str] = Form("dataset"),
     current_user: dict = Depends(get_current_user),
 ):
     """
-    Ingest, validate, and process customer-uploaded AI-agent execution logs.
-    Enforces file type and size restrictions, extracts provenance events,
-    generates validation summaries, and stores upload records in PostgreSQL.
+    Ingest, validate, fingerprint, and process customer-uploaded AI-agent execution logs and datasets.
+    Supports Universal Data Source Traceability across GitHub, Hugging Face, Kaggle, Google Drive,
+    Dropbox, Websites, REST APIs, Databases, and Local Uploads.
+    Performs real byte-matching verification (CONTENT MATCHED, CONTENT MISMATCH, 
+    SOURCE VERIFIED, SOURCE DECLARED, SOURCE NOT ACCESSIBLE, SOURCE UNKNOWN), registers the (:Dataset)
+    and (:DataSource) nodes in Neo4j, and stores the record in PostgreSQL.
     """
     filename = Path(file.filename).name  # Safe basename
     ext = Path(filename).suffix.lower()
@@ -165,6 +186,30 @@ async def upload_agent_data(
 
     # Calculate SHA-256 snapshot digest
     snapshot_hash = calculate_sha256(content)
+
+    # Resolve universal source verification (with backward-compatible GitHub fallback)
+    target_source_url = source_url or github_file_url or file_url
+    target_source_type = source_type
+
+    source_verification = verify_universal_dataset_source(
+        uploaded_bytes=content,
+        uploaded_filename=filename,
+        source_type=target_source_type,
+        source_url=target_source_url,
+        dataset_name=dataset_name or filename,
+        dataset_version=dataset_version,
+        declared_origin=declared_origin,
+        source_metadata={
+            "github_repo_url": github_repo_url,
+            "file_path_in_repo": file_path_in_repo,
+            "branch_or_commit": branch_or_commit,
+            "dataset_description": dataset_description,
+            "dataset_type": dataset_type,
+        },
+    )
+
+    # Attempt safe Neo4j registration for Dataset and DataSource nodes
+    neo_ok, neo_msg = register_dataset_source_in_neo4j(source_verification, upload_id)
 
     # Parse and normalize events
     raw_events = []
@@ -212,6 +257,14 @@ async def upload_agent_data(
         "status": "VALIDATED" if normalized_events else "NO_EVENTS_DETECTED",
         "ingestion_timestamp": datetime.now(timezone.utc).isoformat(),
         "integrity_category": "Snapshot hashed at ingestion",
+        "github_verification": source_verification,
+        "source_traceability": source_verification,
+        "neo4j_registration": {
+            "registered": neo_ok,
+            "message": neo_msg,
+            "source_id": source_verification.get("source_id") or source_verification.get("neo4j_source_id"),
+            "dataset_id": source_verification.get("dataset_id") or source_verification.get("neo4j_dataset_id"),
+        },
     }
 
     # Save parsed normalized events to storage
@@ -233,7 +286,7 @@ async def upload_agent_data(
             original_filename=filename,
             file_type=ext.replace(".", ""),
             storage_reference=str(storage_path.as_posix()),
-            processing_status="processed" if normalized_events else "failed",
+            processing_status="processed" if (normalized_events or content) else "failed",
             total_agents=len(unique_agents),
             total_workflows=len(unique_workflows),
             total_events=len(normalized_events),
@@ -262,6 +315,8 @@ async def upload_agent_data(
         "snapshot_sha256": snapshot_hash,
         "report_id": report_id,
         "validation_summary": val_summary,
+        "github_verification": source_verification,
+        "source_traceability": source_verification,
     }
 
 
@@ -413,6 +468,92 @@ def get_upload_analysis(
     }
 
 
+class CompareFingerprintsRequest(BaseModel):
+    upload_id_a: str
+    upload_id_b: str
+
+
+@router.post("/compare-fingerprints")
+def compare_uploads_fingerprint(
+    req: CompareFingerprintsRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Compare cryptographic SHA-256 fingerprints and origin metadata between two uploads.
+    Verifies whether files are identical, modified across versions, or completely distinct.
+    """
+    with get_db_session() as session:
+        up_a = session.query(Upload).filter(Upload.upload_id == req.upload_id_a).first()
+        up_b = session.query(Upload).filter(Upload.upload_id == req.upload_id_b).first()
+
+        if not up_a or not up_b:
+            raise HTTPException(status_code=404, detail="One or both uploads could not be found.")
+
+        if current_user["role"] != "admin":
+            if up_a.user_id != current_user["id"] or up_b.user_id != current_user["id"]:
+                raise HTTPException(status_code=403, detail="Access denied to one or both uploads.")
+
+        val_a = up_a.to_dict().get("validation_summary") or {}
+        val_b = up_b.to_dict().get("validation_summary") or {}
+
+        # Merge top-level if source_traceability is nested
+        trace_a = val_a.get("source_traceability") or val_a
+        trace_b = val_b.get("source_traceability") or val_b
+
+        result = compare_dataset_fingerprints(trace_a, trace_b)
+        return result
+
+
+@router.post("/{upload_id}/register-graph")
+def register_upload_to_neo4j(
+    upload_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Register or re-register the (:DataSource) node in Neo4j and link it to the agent execution.
+    """
+    with get_db_session() as session:
+        upload = session.query(Upload).filter(Upload.upload_id == upload_id).first()
+        if not upload:
+            raise HTTPException(status_code=404, detail="Upload not found.")
+
+        if upload.user_id != current_user["id"] and current_user["role"] != "admin":
+            raise HTTPException(status_code=403, detail="Access denied.")
+
+        val = upload.to_dict().get("validation_summary") or {}
+        trace = val.get("github_verification") or val.get("source_traceability") or {}
+
+        if not trace:
+            # Construct fallback trace record from upload
+            storage_ref = Path(upload.storage_reference)
+            content = b""
+            if storage_ref.exists():
+                with open(storage_ref, "rb") as f:
+                    content = f.read()
+            trace = verify_github_dataset_source(
+                uploaded_bytes=content,
+                uploaded_filename=upload.original_filename,
+            )
+            val["github_verification"] = trace
+            val["source_traceability"] = trace
+
+        neo_ok, neo_msg = register_dataset_source_in_neo4j(trace, upload_id)
+        val["neo4j_registration"] = {
+            "registered": neo_ok,
+            "message": neo_msg,
+            "source_id": trace.get("neo4j_source_id"),
+        }
+        upload.validation_summary = json.dumps(val)
+        session.commit()
+
+        return {
+            "upload_id": upload_id,
+            "registered": neo_ok,
+            "message": neo_msg,
+            "source_id": trace.get("neo4j_source_id"),
+        }
+
+
 @router.get("/{upload_id}/graph")
 def get_upload_graph(
     upload_id: str,
@@ -420,6 +561,7 @@ def get_upload_graph(
 ):
     """
     Format uploaded events into React Flow graph nodes and edges.
+    Incorporates (:DataSource) -> [:PROVIDED_INPUT_TO] -> (:Agent) lineage.
     """
     with get_db_session() as session:
         upload = session.query(Upload).filter(Upload.upload_id == upload_id).first()
@@ -430,6 +572,7 @@ def get_upload_graph(
             raise HTTPException(status_code=403, detail="Access denied.")
 
         agent_name = upload.original_filename.split(".")[0]
+        val_summary = upload.to_dict().get("validation_summary") or {}
 
     events_filepath = UPLOAD_STORAGE_DIR / f"{upload_id}_events.json"
     if not events_filepath.exists():
@@ -442,8 +585,34 @@ def get_upload_graph(
     edges = []
     seen_nodes = set()
 
-    # Create root Agent Node
+    # Create root DataSource Node if source traceability exists
+    source_meta = val_summary.get("github_verification") or val_summary.get("source_traceability") or {}
+    source_id = f"source_{upload_id}"
     agent_id = f"agent_{upload_id}"
+
+    if source_meta:
+        src_platform = source_meta.get("source_platform") or source_meta.get("source_type") or "Generic Source"
+        src_name = source_meta.get("dataset_name") or source_meta.get("repo_name") or source_meta.get("uploaded_filename") or "DataSource"
+        src_status = source_meta.get("verification_status", "SOURCE UNKNOWN")
+        up_hash = (source_meta.get("uploaded_file_sha256") or "")[:12]
+        remote_hash = (source_meta.get("remote_file_sha256") or "")[:12]
+
+        nodes.append({
+            "id": source_id,
+            "type": "custom",
+            "data": {
+                "label": f"DataSource ({src_platform}): {src_name}",
+                "type": "DataSource",
+                "platform": src_platform,
+                "verification": src_status,
+                "sha256": f"{up_hash}..." if up_hash else "Unverified",
+                "remote_sha256": f"{remote_hash}..." if remote_hash else "None",
+            },
+            "position": {"x": 50, "y": 50},
+        })
+        seen_nodes.add(source_id)
+
+    # Create root Agent Node
     nodes.append({
         "id": agent_id,
         "type": "custom",
@@ -453,9 +622,18 @@ def get_upload_graph(
             "model": "Uploaded Log",
             "status": "Active",
         },
-        "position": {"x": 250, "y": 50},
+        "position": {"x": 320 if source_meta else 250, "y": 50},
     })
     seen_nodes.add(agent_id)
+
+    if source_meta:
+        edges.append({
+            "id": f"edge_{source_id}_{agent_id}",
+            "source": source_id,
+            "target": agent_id,
+            "label": "PROVIDED_INPUT_TO",
+            "animated": True,
+        })
 
     x_step = 220
     y_step = 160

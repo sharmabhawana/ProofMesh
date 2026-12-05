@@ -1,4 +1,4 @@
-import { useAuth } from "../context/AuthContext";
+import { useAuth } from "../context/useAuth";
 import LoadingState from "./LoadingState";
 
 export default function ProtectedRoute({ children, fallback }) {

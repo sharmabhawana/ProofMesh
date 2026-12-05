@@ -3,11 +3,7 @@ import {
   FileText,
   Download,
   Search,
-  Filter,
-  RotateCw,
-  CheckCircle2,
-  Calendar,
-  Lock,
+  RefreshCw,
 } from "lucide-react";
 import dashboardService from "../services/dashboardService";
 
@@ -17,21 +13,45 @@ export default function Reports() {
   const [searchTerm, setSearchTerm] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [downloadingId, setDownloadingId] = useState(null);
+  const [error, setError] = useState(null);
+  const [lastUpdated, setLastUpdated] = useState(null);
 
   const fetchReports = async () => {
     setLoading(true);
+    setError(null);
     try {
       const data = await dashboardService.getReports();
       setReports(data);
+      setLastUpdated(new Date());
     } catch (err) {
       console.error("Failed to fetch reports:", err);
+      setError(err?.response?.data?.detail || "Failed to load analytical reports.");
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchReports();
+    let active = true;
+    dashboardService
+      .getReports()
+      .then((data) => {
+        if (!active) return;
+        setReports(data);
+        setLastUpdated(new Date());
+        setError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        console.error("Failed to fetch reports:", err);
+        setError(err?.response?.data?.detail || "Failed to load analytical reports.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleDownload = async (report) => {
@@ -39,7 +59,7 @@ export default function Reports() {
     try {
       const filename = `${report.report_name.replace(/[^a-zA-Z0-9_-]/g, "_")}.json`;
       await dashboardService.downloadReport(report.report_id, filename);
-    } catch (err) {
+    } catch {
       alert("Failed to download report. Check your session permissions.");
     } finally {
       setDownloadingId(null);
@@ -67,17 +87,31 @@ export default function Reports() {
             workflow provenance trails, ingestion integrity audits, and trust evaluations.
           </p>
         </div>
-        <button
-          type="button"
-          className="button button-secondary"
-          onClick={fetchReports}
-          disabled={loading}
-          style={{ height: "38px" }}
-        >
-          <RotateCw size={14} className={loading ? "spin" : ""} />
-          <span>Refresh</span>
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+          {lastUpdated && (
+            <span style={{ fontSize: "11px", color: "var(--muted)" }}>
+              Updated {lastUpdated.toLocaleTimeString()}
+            </span>
+          )}
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={fetchReports}
+            disabled={loading}
+            style={{ height: "38px" }}
+            title="Reload analytical reports"
+          >
+            <RefreshCw size={16} className={loading ? "spin" : ""} />
+            <span>{loading ? "Refreshing..." : "Refresh"}</span>
+          </button>
+        </div>
       </div>
+
+      {error && (
+        <div className="error-banner" style={{ marginBottom: "16px" }}>
+          {error}
+        </div>
+      )}
 
       {/* Filter Toolbar */}
       <div className="panel" style={{ padding: "16px 20px", marginBottom: "20px" }}>
@@ -180,7 +214,7 @@ export default function Reports() {
                           gap: "6px",
                         }}
                       >
-                        <Download size={13} />
+                        <Download size={16} />
                         <span>{downloadingId === r.report_id ? "Downloading..." : "Download JSON"}</span>
                       </button>
                     </td>

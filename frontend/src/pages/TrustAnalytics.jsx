@@ -1,12 +1,8 @@
 import {
-  ShieldCheck,
-  Award,
   Calculator,
-  HelpCircle,
   FileCheck2,
   Database,
   LockKeyhole,
-  AlertTriangle,
 } from "lucide-react";
 import {
   BarChart,
@@ -343,6 +339,36 @@ export default function TrustAnalytics({
           </div>
         </div>
       </div>
+
+      {/* Deductions & Warnings (when applicable) */}
+      {(trustData?.warning || trustData?.deduction_reasons?.length > 0) && (
+        <div
+          style={{
+            padding: "16px 20px",
+            background: trustData?.warning ? "rgba(239, 68, 68, 0.08)" : "rgba(245, 158, 11, 0.08)",
+            border: `1px solid ${trustData?.warning ? "rgba(239, 68, 68, 0.3)" : "rgba(245, 158, 11, 0.3)"}`,
+            borderRadius: "10px",
+            fontSize: "12px",
+            color: "var(--text)",
+          }}
+        >
+          {trustData?.warning && (
+            <div style={{ color: "#ef4444", fontWeight: 700, marginBottom: "6px" }}>
+              Warning: {trustData.warning}
+            </div>
+          )}
+          {trustData?.deduction_reasons?.length > 0 && (
+            <div>
+              <strong style={{ display: "block", marginBottom: "4px" }}>Reasons for Score Deduction:</strong>
+              <ul style={{ margin: 0, paddingLeft: "18px", color: "var(--muted)", lineHeight: 1.6 }}>
+                {trustData.deduction_reasons.map((r, i) => (
+                  <li key={i}>{r}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Limitations note */}
       {trustData?.limitations?.length > 0 && (

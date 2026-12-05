@@ -18,6 +18,14 @@ export const dashboardService = {
   },
 
   /**
+   * Run safe isolated tampering detection demonstration
+   */
+  async simulateTamper() {
+    const response = await api.post("/api/integrity/simulate-tamper");
+    return response.data;
+  },
+
+  /**
    * Fetch ProofMesh rule-based trust assessment
    */
   async getTrustScore() {
@@ -113,16 +121,48 @@ export const dashboardService = {
   },
 
   /**
-   * Upload external agent execution log
+   * Upload external agent execution log or dataset with source traceability
    */
-  async uploadAgentData(file) {
+  async uploadAgentData(file, metadata = {}) {
     const formData = new FormData();
     formData.append("file", file);
+    if (metadata.source_type) formData.append("source_type", metadata.source_type);
+    if (metadata.source_url) formData.append("source_url", metadata.source_url);
+    if (metadata.dataset_name) formData.append("dataset_name", metadata.dataset_name);
+    if (metadata.declared_origin) formData.append("declared_origin", metadata.declared_origin);
+    if (metadata.github_file_url) formData.append("github_file_url", metadata.github_file_url);
+    if (metadata.github_repo_url) formData.append("github_repo_url", metadata.github_repo_url);
+    if (metadata.file_path_in_repo) formData.append("file_path_in_repo", metadata.file_path_in_repo);
+    if (metadata.branch_or_commit) formData.append("branch_or_commit", metadata.branch_or_commit);
+    if (metadata.file_url) formData.append("file_url", metadata.file_url);
+    if (metadata.dataset_version) formData.append("dataset_version", metadata.dataset_version);
+    if (metadata.dataset_description) formData.append("dataset_description", metadata.dataset_description);
+    if (metadata.dataset_type) formData.append("dataset_type", metadata.dataset_type);
+
     const response = await api.post("/api/uploads", formData, {
       headers: {
         "Content-Type": "multipart/form-data",
       },
     });
+    return response.data;
+  },
+
+  /**
+   * Compare cryptographic fingerprints between two uploads/versions
+   */
+  async compareFingerprints(uploadIdA, uploadIdB) {
+    const response = await api.post("/api/uploads/compare-fingerprints", {
+      upload_id_a: uploadIdA,
+      upload_id_b: uploadIdB,
+    });
+    return response.data;
+  },
+
+  /**
+   * Register or re-link upload (:DataSource) into Neo4j graph
+   */
+  async registerUploadToNeo4j(uploadId) {
+    const response = await api.post(`/api/uploads/${uploadId}/register-graph`);
     return response.data;
   },
 
@@ -147,6 +187,14 @@ export const dashboardService = {
    */
   async getUploadEvents(uploadId) {
     const response = await api.get(`/api/uploads/${uploadId}/events`);
+    return response.data;
+  },
+
+  /**
+   * Fetch live recorded agent provenance events from the active ledger
+   */
+  async getLiveProvenanceEvents() {
+    const response = await api.get("/api/workflows/ledger/events");
     return response.data;
   },
 

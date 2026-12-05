@@ -1,6 +1,9 @@
 import { useState, useEffect, useCallback } from "react";
-import { ThemeProvider, useTheme } from "./context/ThemeContext";
-import { AuthProvider, useAuth } from "./context/AuthContext";
+import { Lock } from "lucide-react";
+import { ThemeProvider } from "./context/ThemeContext";
+import { useTheme } from "./context/useTheme";
+import { AuthProvider } from "./context/AuthContext";
+import { useAuth } from "./context/useAuth";
 import Sidebar from "./components/Sidebar";
 import Topbar from "./components/Topbar";
 import Login from "./pages/Login";
@@ -27,7 +30,7 @@ import "./App.css";
 
 function MainDashboard() {
   const { theme } = useTheme();
-  const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const { isAuthenticated, isLoading: authLoading, user } = useAuth();
 
   // Authentication view switcher (when unauthenticated)
   const [authView, setAuthView] = useState(() => {
@@ -79,6 +82,7 @@ function MainDashboard() {
   const [loading, setLoading] = useState(true);
   const [errors, setErrors] = useState([]);
   const [backendConnected, setBackendConnected] = useState(false);
+  const [lastSynced, setLastSynced] = useState(null);
 
   // Listen for hash changes
   useEffect(() => {
@@ -102,67 +106,92 @@ function MainDashboard() {
     handleNavigate("impact");
   };
 
-  // Fetch all backend telemetry
-  const fetchAllData = useCallback(async () => {
-    setLoading(true);
+  // Fetch all backend telemetry payload
+  const loadDashboardPayload = useCallback(async () => {
     const failed = [];
     const updated = {};
 
+    const [trustRes, integRes, workflowRes, healthRes] =
+      await Promise.allSettled([
+        dashboardService.getTrustScore(),
+        dashboardService.getIntegrityStatus(),
+        dashboardService.getWorkflowGraph(),
+        dashboardService.getHealth(),
+      ]);
+
+    if (trustRes.status === "fulfilled") updated.trust = trustRes.value;
+    else failed.push("Trust score");
+
+    if (integRes.status === "fulfilled") updated.integrity = integRes.value;
+    else failed.push("Integrity status");
+
+    if (workflowRes.status === "fulfilled")
+      updated.workflow = workflowRes.value;
+    else failed.push("Workflow graph");
+
+    const isHealthOk =
+      healthRes.status === "fulfilled" && healthRes.value?.status === "healthy";
+    if (isHealthOk) {
+      updated.health = healthRes.value;
+    } else {
+      failed.push("System health");
+    }
+
+    // Attempt default impact analysis
     try {
-      const [trustRes, integRes, workflowRes, healthRes] =
-        await Promise.allSettled([
-          dashboardService.getTrustScore(),
-          dashboardService.getIntegrityStatus(),
-          dashboardService.getWorkflowGraph(),
-          dashboardService.getHealth(),
-        ]);
+      const impactRes = await dashboardService.getImpactAnalysis({
+        node_type: "DataSource",
+        node_id: "controlled_proofmesh_knowledge_base",
+        unreliable: false,
+        check_integrity: true,
+      });
+      updated.impact = impactRes;
+    } catch {
+      failed.push("Impact analysis");
+    }
 
-      if (trustRes.status === "fulfilled") updated.trust = trustRes.value;
-      else failed.push("Trust score");
+    return { updated, failed, isHealthOk };
+  }, []);
 
-      if (integRes.status === "fulfilled") updated.integrity = integRes.value;
-      else failed.push("Integrity status");
-
-      if (workflowRes.status === "fulfilled")
-        updated.workflow = workflowRes.value;
-      else failed.push("Workflow graph");
-
-      const isHealthOk = healthRes.status === "fulfilled" && healthRes.value?.status === "healthy";
-      if (isHealthOk) {
-        updated.health = healthRes.value;
-      } else {
-        failed.push("System health");
-      }
-
-      // Attempt default impact analysis
-      try {
-        const impactRes = await dashboardService.getImpactAnalysis({
-          node_type: "DataSource",
-          node_id: "controlled_proofmesh_knowledge_base",
-          unreliable: false,
-          check_integrity: true,
-        });
-        updated.impact = impactRes;
-      } catch (err) {
-        failed.push("Impact analysis");
-      }
-
+  const fetchAllData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const { updated, failed, isHealthOk } = await loadDashboardPayload();
       setDashboardData((prev) => ({ ...prev, ...updated }));
       setErrors(failed);
       setBackendConnected(isHealthOk);
+      if (isHealthOk) setLastSynced(new Date());
     } catch (globalErr) {
       console.error("Dashboard fetch error:", globalErr);
       setBackendConnected(false);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadDashboardPayload]);
 
   useEffect(() => {
-    if (isAuthenticated) {
-      fetchAllData();
-    }
-  }, [isAuthenticated, fetchAllData]);
+    if (!isAuthenticated) return;
+    let active = true;
+    loadDashboardPayload()
+      .then(({ updated, failed, isHealthOk }) => {
+        if (!active) return;
+        setDashboardData((prev) => ({ ...prev, ...updated }));
+        setErrors(failed);
+        setBackendConnected(isHealthOk);
+        if (isHealthOk) setLastSynced(new Date());
+      })
+      .catch((globalErr) => {
+        if (!active) return;
+        console.error("Dashboard fetch error:", globalErr);
+        setBackendConnected(false);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated, loadDashboardPayload]);
 
   // Loading initial authentication state
   if (authLoading) {
@@ -309,6 +338,39 @@ function MainDashboard() {
         return <Settings />;
 
       case "admin":
+        if (user?.role !== "admin") {
+          return (
+            <div className="page-container" style={{ textAlign: "center", padding: "64px 20px" }}>
+              <div
+                style={{
+                  width: 56,
+                  height: 56,
+                  borderRadius: "50%",
+                  background: "rgba(239, 68, 68, 0.12)",
+                  color: "#ef4444",
+                  display: "grid",
+                  placeItems: "center",
+                  margin: "0 auto 16px",
+                }}
+              >
+                <Lock size={28} />
+              </div>
+              <h2 style={{ fontSize: "20px", fontWeight: 750, color: "var(--text)", margin: 0 }}>
+                Administrator Privileges Required (HTTP 403)
+              </h2>
+              <p style={{ color: "var(--muted)", maxWidth: 460, margin: "8px auto 20px", fontSize: "13px" }}>
+                Your account ({user?.username || "Guest"}) possesses standard operator privileges and is not authorized to access the Admin Console.
+              </p>
+              <button
+                type="button"
+                className="button button-primary"
+                onClick={() => handleNavigate("overview")}
+              >
+                Return to Overview
+              </button>
+            </div>
+          );
+        }
         return <AdminDashboard />;
 
       case "create-workflow":
@@ -362,6 +424,7 @@ function MainDashboard() {
           onRefresh={fetchAllData}
           isLoading={loading}
           backendConnected={backendConnected}
+          lastSynced={lastSynced}
         />
 
         <div className="page-content" style={{ padding: "28px 32px 48px" }}>

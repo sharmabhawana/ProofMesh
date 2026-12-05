@@ -6,9 +6,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from neo4j import GraphDatabase
 from dotenv import load_dotenv
 
-from provenance_integrity import verify_saved_chain, CHAIN_FILE
+from provenance_integrity import verify_saved_chain, simulate_tampering_on_copy, CHAIN_FILE
 from trust_assessment import assess_trust
-from impact_analysis import analyze
+from impact_analysis import analyze, build_graph_from_provenance_log
 
 from auth.auth_database import initialize_database
 from auth.db_session import check_db_connection
@@ -122,7 +122,7 @@ def get_neo4j_driver():
         parsed = urlparse(NEO4J_URI)
         host = parsed.hostname or "127.0.0.1"
         port = parsed.port or 7687
-        is_cloud = parsed.scheme in ("neo4j+s", "bolt+s") or host not in ("127.0.0.1", "localhost")
+        is_cloud = parsed.scheme in ("neo4j+s", "bolt+s", "neo4j+ssc", "bolt+ssc") or host not in ("127.0.0.1", "localhost")
         timeout = 3.0 if is_cloud else 0.5
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.settimeout(timeout)
@@ -170,12 +170,19 @@ def get_node_id(node):
         "agent_id",
         "tool_id",
         "source_id",
-        "decision_id"
+        "decision_id",
+        "dataset_id",
+        "workflow_id",
+        "evidence_id",
+        "model_name",
+        "request_id",
+        "event_id",
+        "id",
     ]
 
     for property_name in id_properties:
 
-        if property_name in properties:
+        if property_name in properties and properties[property_name] is not None:
             return str(properties[property_name])
 
     return str(node.element_id)
@@ -336,64 +343,63 @@ def get_workflow_graph():
         finally:
             driver.close()
 
-    # Graceful fallback: return graph from verified provenance schema
-    nodes = {
-        "ProofMesh-Agent": {
-            "id": "ProofMesh-Agent",
-            "type": "Agent",
-            "properties": {
-                "name": "ProofMesh-Agent",
-                "agent_id": "ProofMesh-Agent",
-                "model": "gemini-3.5-flash-lite",
-            },
-        },
-        "knowledge_lookup": {
-            "id": "knowledge_lookup",
-            "type": "Tool",
-            "properties": {
-                "name": "knowledge_lookup",
-                "tool_id": "knowledge_lookup",
-            },
-        },
-        "controlled_proofmesh_knowledge_base": {
-            "id": "controlled_proofmesh_knowledge_base",
-            "type": "DataSource",
-            "properties": {
-                "name": "Controlled ProofMesh Knowledge Base",
-                "source_id": "controlled_proofmesh_knowledge_base",
-            },
-        },
-        "decision_3e8b87a4-2707-4904-9f0f-b648def449a4": {
-            "id": "decision_3e8b87a4-2707-4904-9f0f-b648def449a4",
-            "type": "Decision",
-            "properties": {
-                "decision_id": "decision_3e8b87a4-2707-4904-9f0f-b648def449a4",
-                "stage": "Intermediate",
-            },
-        },
-        "decision_a7678f62-0ee5-4480-b262-1b918b45dc58": {
-            "id": "decision_a7678f62-0ee5-4480-b262-1b918b45dc58",
-            "type": "Decision",
-            "properties": {
-                "decision_id": "decision_a7678f62-0ee5-4480-b262-1b918b45dc58",
-                "stage": "Final",
-            },
-        },
-    }
-    relationships = [
-        {"source": "ProofMesh-Agent", "target": "knowledge_lookup", "type": "USED_TOOL"},
-        {"source": "knowledge_lookup", "target": "controlled_proofmesh_knowledge_base", "type": "RETRIEVED_FROM"},
-        {"source": "controlled_proofmesh_knowledge_base", "target": "decision_3e8b87a4-2707-4904-9f0f-b648def449a4", "type": "INFLUENCED"},
-        {"source": "controlled_proofmesh_knowledge_base", "target": "decision_a7678f62-0ee5-4480-b262-1b918b45dc58", "type": "INFLUENCED"},
-        {"source": "ProofMesh-Agent", "target": "decision_3e8b87a4-2707-4904-9f0f-b648def449a4", "type": "MADE_DECISION"},
-        {"source": "ProofMesh-Agent", "target": "decision_a7678f62-0ee5-4480-b262-1b918b45dc58", "type": "MADE_DECISION"},
-    ]
+    # Build graph dynamically from recorded provenance_logs.json if Neo4j is offline or empty
+    local_nodes, local_edges = build_graph_from_provenance_log()
+    if local_nodes:
+        formatted_nodes = []
+        for raw_key, nd in local_nodes.items():
+            props = nd.get("properties", {})
+            lbls = nd.get("labels", ["Entity"])
+            node_id = (
+                props.get("agent_id")
+                or props.get("tool_id")
+                or props.get("source_id")
+                or props.get("decision_id")
+                or props.get("dataset_id")
+                or props.get("workflow_id")
+                or raw_key
+            )
+            formatted_nodes.append({
+                "id": str(node_id),
+                "type": lbls[0] if lbls else "Entity",
+                "properties": props,
+            })
+
+        def _resolve_id(raw_k):
+            nd = local_nodes.get(raw_k, {})
+            props = nd.get("properties", {})
+            return str(
+                props.get("agent_id")
+                or props.get("tool_id")
+                or props.get("source_id")
+                or props.get("decision_id")
+                or props.get("dataset_id")
+                or props.get("workflow_id")
+                or raw_k
+            )
+
+        formatted_rels = [
+            {
+                "source": _resolve_id(edge["source"]),
+                "target": _resolve_id(edge["target"]),
+                "type": edge["relationship"],
+            }
+            for edge in local_edges
+        ]
+        return {
+            "total_nodes": len(formatted_nodes),
+            "total_relationships": len(formatted_rels),
+            "nodes": formatted_nodes,
+            "relationships": formatted_rels,
+            "source": "provenance_ledger_local",
+        }
+
     return {
-        "total_nodes": len(nodes),
-        "total_relationships": len(relationships),
-        "nodes": list(nodes.values()),
-        "relationships": relationships,
-        "source": "provenance_ledger_fallback",
+        "total_nodes": 0,
+        "total_relationships": 0,
+        "nodes": [],
+        "relationships": [],
+        "source": "empty",
     }
 
 
@@ -403,6 +409,7 @@ def get_workflow_graph():
 
 @app.get("/api/integrity-status")
 def get_integrity_status():
+    import json
 
     try:
 
@@ -412,12 +419,24 @@ def get_integrity_status():
             return {
                 "status": "NOT_AVAILABLE",
                 "integrity_verified": False,
+                "record_count": 0,
+                "chain_head": None,
                 "message": (
                     "Integrity chain not found. "
                     "Build it first."
                 ),
                 "tampering_detected": None
             }
+
+        record_count = 0
+        chain_head = None
+        try:
+            with CHAIN_FILE.open("r", encoding="utf-8") as cf:
+                cdata = json.load(cf)
+                record_count = cdata.get("record_count", len(cdata.get("records", [])))
+                chain_head = cdata.get("chain_head")
+        except Exception:
+            pass
 
         # Verify saved hash chain AND current provenance log
         is_valid = verify_saved_chain()
@@ -427,6 +446,8 @@ def get_integrity_status():
             return {
                 "status": "PASS",
                 "integrity_verified": True,
+                "record_count": record_count,
+                "chain_head": chain_head,
                 "message": (
                     "SHA-256 hash chain and current "
                     "provenance log verification successful."
@@ -439,11 +460,13 @@ def get_integrity_status():
             return {
                 "status": "FAIL",
                 "integrity_verified": False,
+                "record_count": record_count,
+                "chain_head": chain_head,
                 "message": (
                     "Integrity verification failed. "
                     "Possible tampering or chain inconsistency detected."
                 ),
-                "tampering_detected": None
+                "tampering_detected": True
             }
 
     except Exception:
@@ -455,6 +478,15 @@ def get_integrity_status():
                 "provenance integrity."
             )
         )
+
+
+@app.post("/api/integrity/simulate-tamper")
+def simulate_tamper_demonstration():
+    """
+    Safely demonstrate tampering detection on an isolated in-memory copy
+    of the provenance chain without modifying any production ledger files.
+    """
+    return simulate_tampering_on_copy()
 
 
 # ============================================================
@@ -473,8 +505,10 @@ def get_trust_score():
             "project": report["project"],
             "trust_score": report["trust_score"],
             "trust_category": report["trust_category"],
+            "methodology_note": report.get("methodology_note"),
             "weights": report["weights"],
             "metrics": report["metrics"],
+            "deduction_reasons": report.get("deduction_reasons", []),
             "warning": report["warning"],
             "limitations": report["limitations"]
         }

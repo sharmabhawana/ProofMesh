@@ -9,7 +9,7 @@ import {
   ArrowRight,
   KeyRound,
 } from "lucide-react";
-import { useAuth } from "../context/AuthContext";
+import { useAuth } from "../context/useAuth";
 
 export default function Login({
   onSwitchToRegister,
@@ -38,23 +38,31 @@ export default function Login({
     setError(null);
 
     try {
-      const data = await login(cleanIdentifier, password);
+      const portal = isAdminMode ? "admin" : "user";
+      const data = await login(cleanIdentifier, password, portal);
       const user = data.user;
 
-      // Enforce Admin role check if logging in via the Admin Portal
-      if (isAdminMode) {
-        if (user.role !== "admin") {
-          logout();
-          setError(
-            `Access Denied: The account "${user.username}" possesses standard "user" privileges and is not authorized to access the Admin Console. Please use standard User Sign In.`
-          );
-          setLoading(false);
-          return;
-        }
+      // Double-guard: enforce role separation
+      if (isAdminMode && user.role !== "admin") {
+        await logout();
+        setError(
+          `Access Denied: The account "${user.username}" possesses standard "user" privileges and is not authorized to access the Admin Portal. Please use User Sign In.`
+        );
+        setLoading(false);
+        return;
+      }
+
+      if (!isAdminMode && user.role === "admin") {
+        await logout();
+        setError(
+          `Access Restricted: Administrator accounts cannot sign in through the User Portal. Please switch to the "Admin Portal" tab.`
+        );
+        setLoading(false);
+        return;
       }
 
       if (onLoginSuccess) {
-        onLoginSuccess(user.role === "admin" && isAdminMode ? "admin" : "overview");
+        onLoginSuccess(isAdminMode ? "admin" : "overview");
       }
     } catch (err) {
       const detail =
@@ -110,6 +118,7 @@ export default function Login({
             onClick={() => {
               setIsAdminMode(false);
               setError(null);
+              setPassword("");
             }}
             style={{
               flex: 1,

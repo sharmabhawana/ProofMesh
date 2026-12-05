@@ -1,11 +1,7 @@
 import { useState, useEffect } from "react";
 import {
-  Clock,
   Search,
-  CheckCircle2,
-  XCircle,
-  AlertCircle,
-  RotateCw,
+  RefreshCw,
   Eye,
   X,
   Layers,
@@ -19,21 +15,45 @@ export default function WorkflowHistory({ onNavigate }) {
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [selectedWorkflow, setSelectedWorkflow] = useState(null);
+  const [error, setError] = useState(null);
+  const [lastUpdated, setLastUpdated] = useState(null);
 
   const fetchWorkflows = async () => {
     setLoading(true);
+    setError(null);
     try {
       const data = await dashboardService.getWorkflows();
       setWorkflows(data);
+      setLastUpdated(new Date());
     } catch (err) {
       console.error("Failed to load workflow history:", err);
+      setError(err?.response?.data?.detail || "Failed to load workflow history.");
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchWorkflows();
+    let active = true;
+    dashboardService
+      .getWorkflows()
+      .then((data) => {
+        if (!active) return;
+        setWorkflows(data);
+        setLastUpdated(new Date());
+        setError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        console.error("Failed to load workflow history:", err);
+        setError(err?.response?.data?.detail || "Failed to load workflow history.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const filteredWorkflows = workflows.filter((w) => {
@@ -57,16 +77,22 @@ export default function WorkflowHistory({ onNavigate }) {
             runtime durations, provenance event counts, and cryptographic outputs.
           </p>
         </div>
-        <div style={{ display: "flex", gap: "10px" }}>
+        <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+          {lastUpdated && (
+            <span style={{ fontSize: "11px", color: "var(--muted)" }}>
+              Updated {lastUpdated.toLocaleTimeString()}
+            </span>
+          )}
           <button
             type="button"
             className="button button-secondary"
             onClick={fetchWorkflows}
             disabled={loading}
             style={{ height: "38px" }}
+            title="Reload workflow execution history"
           >
-            <RotateCw size={14} className={loading ? "spin" : ""} />
-            <span>Refresh</span>
+            <RefreshCw size={16} className={loading ? "spin" : ""} />
+            <span>{loading ? "Refreshing..." : "Refresh"}</span>
           </button>
           <button
             type="button"
@@ -78,6 +104,12 @@ export default function WorkflowHistory({ onNavigate }) {
           </button>
         </div>
       </div>
+
+      {error && (
+        <div className="error-banner" style={{ marginBottom: "16px" }}>
+          {error}
+        </div>
+      )}
 
       {/* Filter Bar */}
       <div className="panel" style={{ padding: "16px 20px", marginBottom: "20px" }}>
@@ -191,7 +223,7 @@ export default function WorkflowHistory({ onNavigate }) {
                         onClick={() => setSelectedWorkflow(wf)}
                         style={{ padding: "5px 10px", fontSize: "12px", display: "inline-flex", alignItems: "center", gap: "4px" }}
                       >
-                        <Eye size={13} />
+                        <Eye size={16} />
                         <span>Inspect</span>
                       </button>
                     </td>

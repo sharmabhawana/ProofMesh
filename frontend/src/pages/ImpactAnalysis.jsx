@@ -1,14 +1,9 @@
 import { useState, useEffect, useCallback } from "react";
 import {
-  GitBranch,
   Play,
-  AlertTriangle,
-  CheckCircle2,
-  Database,
   ArrowRight,
   ShieldAlert,
   Info,
-  RefreshCw,
 } from "lucide-react";
 import dashboardService from "../services/dashboardService";
 import LoadingState from "../components/LoadingState";
@@ -28,7 +23,9 @@ export default function ImpactAnalysis({
   const [checkIntegrity, setCheckIntegrity] = useState(true);
 
   const [impactData, setImpactData] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() =>
+    Boolean(initialSelection?.node_id || "controlled_proofmesh_knowledge_base")
+  );
   const [error, setError] = useState(null);
 
   // Extract available sources from actual Neo4j workflow nodes
@@ -59,10 +56,36 @@ export default function ImpactAnalysis({
     }
   }, [selectedNodeType, selectedNodeId, unreliableSim, checkIntegrity]);
 
-  // Run on initial mount
+  // Run on initial mount and parameter change
   useEffect(() => {
-    runAnalysis();
-  }, [runAnalysis]);
+    if (!selectedNodeId) return;
+    let active = true;
+    dashboardService
+      .getImpactAnalysis({
+        node_type: selectedNodeType,
+        node_id: selectedNodeId,
+        unreliable: unreliableSim,
+        check_integrity: checkIntegrity,
+      })
+      .then((data) => {
+        if (!active) return;
+        setImpactData(data);
+        setError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(
+          "Analysis failed: " +
+            (err?.response?.data?.detail || err?.message || "Unknown error")
+        );
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedNodeType, selectedNodeId, unreliableSim, checkIntegrity]);
 
   return (
     <div

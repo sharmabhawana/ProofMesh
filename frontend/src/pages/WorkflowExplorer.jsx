@@ -1,16 +1,10 @@
 import { useState, useMemo } from "react";
 import {
-  Network,
   Search,
-  Filter,
-  Layers,
   X,
   ArrowRight,
   GitBranch,
-  Info,
-  Tag,
-  Code,
-  Share2,
+  RefreshCw,
 } from "lucide-react";
 import WorkflowGraph from "../components/WorkflowGraph";
 import LoadingState from "../components/LoadingState";
@@ -27,8 +21,11 @@ export default function WorkflowExplorer({
   const [searchQuery, setSearchQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("ALL");
 
-  const nodes = workflowData?.nodes || [];
-  const relationships = workflowData?.relationships || [];
+  const nodes = useMemo(() => workflowData?.nodes || [], [workflowData]);
+  const relationships = useMemo(
+    () => workflowData?.relationships || [],
+    [workflowData]
+  );
 
   // Filter nodes based on selected type filter
   const filteredNodes = useMemo(() => {
@@ -93,7 +90,14 @@ export default function WorkflowExplorer({
             Provenance Workflow Explorer
           </h2>
           <p style={{ fontSize: "12px", color: "var(--muted)", margin: "4px 0 0" }}>
-            Total {nodes.length} nodes and {relationships.length} relationships loaded from Neo4j
+            {nodes.length} nodes and {relationships.length} relationships loaded from{" "}
+            <strong>
+              {workflowData?.source === "neo4j_live"
+                ? "Live Neo4j Graph Database"
+                : workflowData?.source === "provenance_ledger_local"
+                ? "Recorded Provenance Ledger"
+                : "Empty / Unavailable Graph"}
+            </strong>
           </p>
         </div>
 
@@ -109,9 +113,10 @@ export default function WorkflowExplorer({
               borderRadius: "8px",
               padding: "3px",
               gap: "2px",
+              flexWrap: "wrap",
             }}
           >
-            {["ALL", "Agent", "Tool", "DataSource", "Decision"].map((t) => (
+            {["ALL", "Agent", "Tool", "DataSource", "Dataset", "Workflow", "Evidence", "Decision"].map((t) => (
               <button
                 key={t}
                 onClick={() => setTypeFilter(t)}
@@ -164,6 +169,18 @@ export default function WorkflowExplorer({
               }}
             />
           </div>
+
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={onRefresh}
+            disabled={isLoading}
+            title="Reload graph records from Neo4j or local provenance ledger"
+            style={{ height: "34px", minHeight: "34px", padding: "6px 12px", fontSize: "12px" }}
+          >
+            <RefreshCw size={14} className={isLoading ? "spin" : ""} />
+            <span>{isLoading ? "Syncing..." : "Refresh Graph"}</span>
+          </button>
         </div>
       </div>
 

@@ -1,10 +1,11 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import {
   ShieldCheck,
   Lock,
   Eye,
   EyeOff,
   CheckCircle,
+  Check,
   AlertCircle,
   ArrowLeft,
   Loader,
@@ -42,16 +43,11 @@ export default function ResetPassword({ onBackToLogin, defaultMode = "user" }) {
   const [showConfirm, setShowConfirm] = useState(false);
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
-  const [error, setError] = useState(null);
-
-  // Warn immediately if there is no token in the URL
-  useEffect(() => {
-    if (!token) {
-      setError(
-        "Invalid or missing reset link. Please request a new password recovery link."
-      );
-    }
-  }, [token]);
+  const [error, setError] = useState(() =>
+    token
+      ? null
+      : "Invalid or missing reset link. Please request a new password recovery link."
+  );
 
   const allRulesMet = PASSWORD_RULES.every((r) => r.test(newPassword));
 
@@ -394,7 +390,7 @@ export default function ResetPassword({ onBackToLogin, defaultMode = "user" }) {
                               fontSize: "9px",
                             }}
                           >
-                            {met ? "✓" : ""}
+                            {met ? <Check size={10} strokeWidth={3} /> : null}
                           </span>
                           {rule.label}
                         </li>
