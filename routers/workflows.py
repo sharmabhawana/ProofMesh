@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from auth.models import DatasetRecord, Report, Workflow
+from auth.models import DatasetRecord, Report, Workflow, resolve_storage_path
 from auth.db_session import get_db_session
 from auth.security import get_current_user
 from provenance_logger import ProvenanceLogger
@@ -73,6 +73,29 @@ def execute_workflow(
     start_time = time.time()
     started_at = datetime.now(timezone.utc)
 
+    # Resolve optional dataset context strictly from explicit dataset_id (never auto-attach stale files)
+    dataset_context: Optional[dict] = None
+    if request.dataset_id:
+        with get_db_session() as session:
+            ds_rec = session.query(DatasetRecord).filter(DatasetRecord.dataset_id == request.dataset_id).first()
+            if not ds_rec:
+                raise HTTPException(status_code=404, detail=f"Dataset '{request.dataset_id}' not found.")
+            if ds_rec.user_id != user_id and current_user["role"] != "admin":
+                raise HTTPException(status_code=403, detail="Access denied to selected dataset.")
+            dataset_context = ds_rec.to_dict()
+
+        resolved_ds = resolve_storage_path(dataset_context.get("storage_path"), subdir="analyzer_datasets")
+        if not resolved_ds or not resolved_ds.exists():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Selected dataset file '{dataset_context['filename']}' is no longer available on "
+                    "server storage (for example after a container restart). Please re-upload it in "
+                    "Provenance Analyzer or run the workflow without a dataset."
+                ),
+            )
+        dataset_context["storage_path"] = str(resolved_ds)
+
     # 1. Create initial workflow record in PostgreSQL
     with get_db_session() as session:
         wf_record = Workflow(
@@ -101,31 +124,7 @@ def execute_workflow(
     error_msg = None
     execution_status = "completed"
     neo4j_status = "not_attempted"
-    dataset_context: Optional[dict] = None
     tools_used: List[str] = []
-
-    # Resolve optional dataset context (explicit dataset_id or Bike Sharing keyword auto-match)
-    with get_db_session() as session:
-        if request.dataset_id:
-            ds_rec = session.query(DatasetRecord).filter(DatasetRecord.dataset_id == request.dataset_id).first()
-            if not ds_rec:
-                raise HTTPException(status_code=404, detail=f"Dataset '{request.dataset_id}' not found.")
-            if ds_rec.user_id != user_id and current_user["role"] != "admin":
-                raise HTTPException(status_code=403, detail="Access denied to selected dataset.")
-            dataset_context = ds_rec.to_dict()
-        else:
-            desc_lower = request.task_description.lower()
-            if any(kw in desc_lower for kw in ("bike", "rental", "casual", "registered", "hour.csv", "day.csv", "season", "uci")):
-                ds_query = session.query(DatasetRecord)
-                if current_user["role"] != "admin":
-                    ds_query = ds_query.filter(DatasetRecord.user_id == user_id)
-                ds_rec = (
-                    ds_query.filter(DatasetRecord.filename == "hour.csv", DatasetRecord.is_integrity_compromised == False)
-                    .order_by(DatasetRecord.created_at.desc())
-                    .first()
-                ) or ds_query.order_by(DatasetRecord.created_at.desc()).first()
-                if ds_rec:
-                    dataset_context = ds_rec.to_dict()
 
     try:
         # 2. Configure model & tool execution

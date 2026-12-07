@@ -1,43 +1,32 @@
 """
 ProofMesh — Controlled Pandas Dataset Analysis Tool
 
-Provides deterministic, reproducible quantitative analysis over verified
-datasets (including UCI Bike Sharing Dataset hour.csv and day.csv) using Pandas.
+Provides deterministic, reproducible quantitative analysis over arbitrary user-provided
+datasets (CSV, JSON, JSONL, TXT) using Pandas.
 Ensures Gemini answers dataset questions using computed statistics rather than
 model-invented numbers.
 """
 
 import json
-from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List
 
 import pandas as pd
 from langchain_core.tools import tool
 
-SEASON_LABELS = {
-    1: "Season 1 (Springer)",
-    2: "Season 2 (Summer)",
-    3: "Season 3 (Fall)",
-    4: "Season 4 (Winter)",
-}
-
-WEATHER_LABELS = {
-    1: "Weather 1 (Clear / Few Clouds / Partly Cloudy)",
-    2: "Weather 2 (Mist + Cloudy)",
-    3: "Weather 3 (Light Snow / Light Rain)",
-    4: "Weather 4 (Heavy Rain / Ice Pallets / Thunderstorm)",
-}
+from auth.models import resolve_storage_path
 
 
 def compute_dataset_statistics(storage_path: str, question: str = "") -> Dict[str, Any]:
     """
-    Compute exact Pandas statistics from a stored dataset file (CSV, JSON, JSONL).
-    Returns structured factual metrics tailored to Bike Sharing columns when present,
-    plus general tabular diagnostics.
+    Compute exact Pandas statistics from any stored dataset file (CSV, JSON, JSONL, TXT).
+    Returns structured tabular diagnostics: dimensions, missing values, numeric summaries,
+    top correlations, and dominant categorical distributions.
     """
-    path = Path(storage_path)
-    if not path.exists():
-        raise FileNotFoundError(f"Dataset storage file not found at '{storage_path}'.")
+    path = resolve_storage_path(storage_path, subdir="analyzer_datasets")
+    if not path or not path.exists():
+        raise FileNotFoundError(
+            f"Dataset storage file not found at '{storage_path}'. Please re-upload the dataset."
+        )
 
     ext = path.suffix.lower()
     if ext == ".csv":
@@ -48,10 +37,16 @@ def compute_dataset_statistics(storage_path: str, question: str = "") -> Dict[st
             df = pd.DataFrame(raw)
         elif isinstance(raw, dict) and isinstance(raw.get("events"), list):
             df = pd.DataFrame(raw["events"])
+        elif isinstance(raw, dict) and isinstance(raw.get("records"), list):
+            df = pd.DataFrame(raw["records"])
         else:
             df = pd.DataFrame([raw] if isinstance(raw, dict) else [{"value": raw}])
     elif ext == ".jsonl":
-        rows = [json.loads(ln) for ln in path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+        rows = [
+            json.loads(ln)
+            for ln in path.read_text(encoding="utf-8", errors="replace").splitlines()
+            if ln.strip()
+        ]
         df = pd.DataFrame(rows)
     else:
         lines = [ln for ln in path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
@@ -66,119 +61,71 @@ def compute_dataset_statistics(storage_path: str, question: str = "") -> Dict[st
         "row_count": int(len(df)),
         "column_count": int(len(df.columns)),
         "columns": [str(c) for c in df.columns.tolist()],
+        "missing_values": {str(c): int(df[c].isna().sum()) for c in df.columns},
+        "total_missing_cells": int(df.isna().sum().sum()),
         "question_context": question,
     }
 
-    bike_cols = {"cnt", "casual", "registered", "season", "weathersit", "temp"}
-    if bike_cols.issubset(set(df.columns)):
-        total_cnt = int(df["cnt"].sum())
-        total_casual = int(df["casual"].sum())
-        total_registered = int(df["registered"].sum())
-        mean_cnt = round(float(df["cnt"].mean()), 2)
-
-        season_grp = df.groupby("season")["cnt"].agg(["sum", "mean", "count"]).reset_index()
-        season_breakdown = [
-            {
-                "season_code": int(r["season"]),
-                "label": SEASON_LABELS.get(int(r["season"]), f"Season {int(r['season'])}"),
-                "total_rentals": int(r["sum"]),
-                "average_rentals": round(float(r["mean"]), 2),
-                "records": int(r["count"]),
-            }
-            for _, r in season_grp.sort_values("sum", ascending=False).iterrows()
-        ]
-
-        weather_grp = df.groupby("weathersit")["cnt"].agg(["sum", "mean", "count"]).reset_index()
-        weather_breakdown = [
-            {
-                "weather_code": int(r["weathersit"]),
-                "label": WEATHER_LABELS.get(int(r["weathersit"]), f"Weather {int(r['weathersit'])}"),
-                "total_rentals": int(r["sum"]),
-                "average_rentals": round(float(r["mean"]), 2),
-                "records": int(r["count"]),
-            }
-            for _, r in weather_grp.sort_values("mean", ascending=False).iterrows()
-        ]
-
-        hourly_peak = []
-        if "hr" in df.columns:
-            hr_grp = df.groupby("hr")["cnt"].agg(["mean", "sum"]).reset_index()
-            hourly_peak = [
-                {
-                    "hour": int(r["hr"]),
-                    "average_rentals": round(float(r["mean"]), 2),
-                    "total_rentals": int(r["sum"]),
-                }
-                for _, r in hr_grp.sort_values("mean", ascending=False).head(6).iterrows()
-            ]
-
-        temp_corr = round(float(df["temp"].corr(df["cnt"])), 4)
-        temp_bins = pd.cut(df["temp"], bins=[0.0, 0.25, 0.5, 0.75, 1.01], include_lowest=True)
-        temp_grp = df.groupby(temp_bins, observed=False)["cnt"].agg(["mean", "count"]).reset_index()
-        temp_pattern = [
-            {
-                "normalized_temp_range": str(r["temp"]),
-                "average_rentals": round(float(r["mean"]), 2) if pd.notna(r["mean"]) else 0.0,
-                "records": int(r["count"]),
-            }
-            for _, r in temp_grp.iterrows()
-        ]
-
-        year_breakdown = []
-        if "yr" in df.columns:
-            yr_grp = df.groupby("yr")["cnt"].agg(["sum", "mean"]).reset_index()
-            year_breakdown = [
-                {
-                    "year": 2011 if int(r["yr"]) == 0 else 2012,
-                    "total_rentals": int(r["sum"]),
-                    "average_rentals": round(float(r["mean"]), 2),
-                }
-                for _, r in yr_grp.iterrows()
-            ]
-
-        stats["bike_sharing_analytics"] = {
-            "total_rentals": total_cnt,
-            "casual_rentals": total_casual,
-            "registered_rentals": total_registered,
-            "casual_percentage": round(100.0 * total_casual / max(total_cnt, 1), 2),
-            "registered_percentage": round(100.0 * total_registered / max(total_cnt, 1), 2),
-            "average_rentals_per_record": mean_cnt,
-            "date_range": (
-                f"{df['dteday'].min()} to {df['dteday'].max()}" if "dteday" in df.columns else None
-            ),
-            "highest_demand_season": season_breakdown[0] if season_breakdown else None,
-            "season_breakdown": season_breakdown,
-            "weather_impact": weather_breakdown,
-            "peak_hours_top6": hourly_peak,
-            "temperature_pearson_correlation": temp_corr,
-            "temperature_bands": temp_pattern,
-            "year_comparison": year_breakdown,
+    numeric_cols = df.select_dtypes(include="number").columns.tolist()
+    numeric_summary: Dict[str, Any] = {}
+    for col in numeric_cols[:12]:
+        series = df[col].dropna()
+        if series.empty:
+            continue
+        numeric_summary[str(col)] = {
+            "count": int(len(series)),
+            "mean": round(float(series.mean()), 4),
+            "std": round(float(series.std()), 4) if len(series) > 1 else 0.0,
+            "min": round(float(series.min()), 4),
+            "median": round(float(series.median()), 4),
+            "max": round(float(series.max()), 4),
+            "sum": round(float(series.sum()), 4),
         }
-        stats["summary_text"] = (
-            f"Computed over {stats['row_count']} Bike Sharing records: "
-            f"total rentals = {total_cnt:,} (registered = {total_registered:,} "
-            f"[{stats['bike_sharing_analytics']['registered_percentage']}%], "
-            f"casual = {total_casual:,} [{stats['bike_sharing_analytics']['casual_percentage']}%]). "
-            f"Highest demand season: {season_breakdown[0]['label']} "
-            f"(total {season_breakdown[0]['total_rentals']:,}, avg {season_breakdown[0]['average_rentals']}). "
-            f"Temp-vs-rentals Pearson r = {temp_corr}."
-        )
-    else:
-        numeric_cols = df.select_dtypes(include="number").columns.tolist()
-        numeric_summary = {}
-        for col in numeric_cols[:8]:
-            numeric_summary[str(col)] = {
-                "mean": round(float(df[col].mean()), 4),
-                "min": round(float(df[col].min()), 4),
-                "max": round(float(df[col].max()), 4),
-                "sum": round(float(df[col].sum()), 4),
-            }
-        stats["numeric_summary"] = numeric_summary
-        stats["summary_text"] = (
-            f"Computed Pandas profile over {stats['row_count']} rows x {stats['column_count']} columns "
-            f"({', '.join(stats['columns'][:8])})."
+    stats["numeric_summary"] = numeric_summary
+
+    categorical_cols = [c for c in df.columns if c not in numeric_cols]
+    categorical_summary: Dict[str, List[Dict[str, Any]]] = {}
+    for col in categorical_cols[:6]:
+        vc = df[col].dropna().astype(str).value_counts().head(5)
+        categorical_summary[str(col)] = [
+            {"value": str(val), "count": int(cnt)} for val, cnt in vc.items()
+        ]
+    stats["categorical_top_values"] = categorical_summary
+
+    # Compute top pairwise Pearson correlations across non-constant numeric columns
+    valid_corr_cols = [c for c in numeric_cols[:10] if df[c].nunique(dropna=True) > 1]
+    top_correlations: List[Dict[str, Any]] = []
+    if len(valid_corr_cols) >= 2:
+        corr_matrix = df[valid_corr_cols].corr()
+        for i in range(len(valid_corr_cols)):
+            for j in range(i + 1, len(valid_corr_cols)):
+                c1, c2 = valid_corr_cols[i], valid_corr_cols[j]
+                val = corr_matrix.loc[c1, c2]
+                if pd.notna(val):
+                    top_correlations.append(
+                        {
+                            "column_a": str(c1),
+                            "column_b": str(c2),
+                            "pearson_r": round(float(val), 4),
+                        }
+                    )
+        top_correlations.sort(key=lambda item: abs(item["pearson_r"]), reverse=True)
+    stats["top_correlations"] = top_correlations[:6]
+
+    highlights: List[str] = []
+    for col_name, metrics in list(numeric_summary.items())[:3]:
+        highlights.append(f"{col_name}: mean={metrics['mean']}, sum={metrics['sum']}, min={metrics['min']}, max={metrics['max']}")
+    if top_correlations:
+        strongest = top_correlations[0]
+        highlights.append(
+            f"strongest correlation: {strongest['column_a']} vs {strongest['column_b']} (r={strongest['pearson_r']})"
         )
 
+    stats["summary_text"] = (
+        f"Computed Pandas profile over {stats['row_count']} rows x {stats['column_count']} columns "
+        f"(missing cells: {stats['total_missing_cells']}). "
+        + ("; ".join(highlights) if highlights else f"Columns: {', '.join(stats['columns'][:8])}.")
+    )
     return stats
 
 

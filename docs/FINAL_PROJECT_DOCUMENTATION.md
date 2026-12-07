@@ -32,23 +32,12 @@ Autonomous AI agents powered by Large Language Models (LLMs) increasingly retrie
 
 ---
 
-## 3. Dataset Selection, Justification & Official Citation
+## 3. User-Controlled Dataset Model (Domain-Neutral)
 
-### Why the UCI Bike Sharing Dataset Was Selected
-- **Real-world public benchmark:** Widely peer-reviewed, non-synthetic temporal demand dataset spanning two years (2011–2012).
-- **Rich multimodal structure:** Combines calendar, meteorological, seasonal, and hourly/daily demand features (`cnt = casual + registered`), enabling meaningful controlled Pandas analytics (`dataset_analysis_tool`), clear Gemini natural-language summaries, and reproducible tabular regression (`RandomForestRegressor`).
-- **Dual granularity:** `hour.csv` serves as the primary benchmark (`17,379` rows × `17` columns, `1,156,736` bytes), and `day.csv` serves as a structural comparison dataset (`731` rows × `16` columns, `57,569` bytes). Note: While the UCI catalog page summary notes 17,389 instances, the actual `hour.csv` file distributed in the official UCI archive contains `17,379` data rows (`17,380` lines including header).
-
-### Official Attribution & Citation
-- **Dataset Name:** Bike Sharing Dataset (ID: 275)
-- **Repository:** UCI Machine Learning Repository
-- **Official Page:** `https://archive.ics.uci.edu/dataset/275/bike-sharing-dataset`
-- **Direct Archive URL:** `https://archive.ics.uci.edu/static/public/275/bike+sharing+dataset.zip`
-- **DOI:** `10.24432/C5W894`
-- **Original Contributor:** Hadi Fanaee-T
-- **License:** Creative Commons Attribution 4.0 International (CC BY 4.0)
-- **Citation:**
-  > Fanaee-T, H. (2013). *Bike Sharing Dataset* [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C5W894
+ProofMesh does **not** depend on any hardcoded benchmark dataset. Users upload or link their own arbitrary datasets (`.csv`, `.json`, `.jsonl`, `.txt`, `.zip`) and control:
+- Cryptographic SHA-256 fingerprinting and optional online URL byte comparison (`HASH_MATCH` vs `HASH_MISMATCH`)
+- Missing-file detection (`file_available`) with safe recovery (`POST /api/analyzer/datasets/{id}/reupload`) and cleanup (`DELETE /api/analyzer/datasets/{id}`) when running on ephemeral container storage without a persistent disk (`PROOFMESH_STORAGE_DIR`)
+- Optional tabular Random Forest training (`POST /api/ml/train-model`) over any compatible CSV dataset with at least 30 rows and 2 non-constant numeric columns
 
 ---
 
@@ -58,8 +47,8 @@ A frequent academic question is whether "ProofMesh is trained." ProofMesh itself
 
 | Dimension | Dataset Provenance (`universal_analyzer.py`) | AI-Agent Execution (`routers/workflows.py` + `dataset_tools.py`) | Reproducible ML Experiment (`ml_experiment.py`) |
 |---|---|---|---|
-| **Purpose** | Verify origin, schema, retrieval evidence, and SHA-256 fingerprint of input files | Answer natural-language questions using Google Gemini grounded by deterministic Pandas tools | Optional demonstration showing how ML training runs and predictions bind to dataset hashes |
-| **Learning / Training?** | None (deterministic hashing & parsing) | None (uses pre-trained Gemini API via LangChain; no fine-tuning) | Yes (`RandomForestRegressor` fit on 80/20 split of `hour.csv`, `random_state=42`) |
+| **Purpose** | Verify origin, schema, retrieval evidence, and SHA-256 fingerprint of user files | Answer natural-language questions using Google Gemini grounded by deterministic Pandas tools | Optional demonstration showing how ML training runs and predictions bind to dataset hashes |
+| **Learning / Training?** | None (deterministic hashing & parsing) | None (uses pre-trained Gemini API via LangChain; no fine-tuning) | Yes (`RandomForestRegressor` fit on user-selected target column of any valid CSV CSV, `random_state=42`) |
 | **Output Artifacts** | `DatasetRecord`, `VerificationEventRecord`, Neo4j `Dataset -> DatasetFile -> SHA256Hash` | `Workflow`, 9-step SHA-256 ledger events, Neo4j `Dataset -> Workflow -> Tool -> Evidence -> Decision` | `MLTrainingRun`, `.joblib` model artifact, MAE/RMSE/R², Neo4j `Dataset -> TrainingRun -> ModelVersion -> Prediction` |
 
 ---
@@ -91,7 +80,7 @@ FastAPI Backend (`main.py`)
 ## 6. Dataset Ingestion, Security & SHA-256 Integrity Verification
 
 ### Universal Data Provenance Analyzer (`universal_analyzer.py`)
-Supports three input methods plus one-click UCI Benchmark import (`hour.csv` / `day.csv`), accepting `.csv`, `.json`, `.jsonl`, `.txt`, and `.zip` up to 25 MB:
+Supports three input methods accepting user `.csv`, `.json`, `.jsonl`, `.txt`, and `.zip` datasets up to 25 MB:
 - **Method A (Local File Upload):** Hashes uploaded bytes with SHA-256 and classifies as `SOURCE_NOT_PROVIDED` (if no origin metadata) or `SOURCE_UNVERIFIED` (if metadata is only user-declared).
 - **Method B (Online Dataset URL):** Safely fetches remote content via `security_utils.safe_fetch_url`, parses ZIP archives if needed, and records independent HTTP retrieval metadata.
 - **Method C (File Upload + Original Source URL):** Downloads the declared source independently, computes both hashes, and emits `HASH_MATCH`, `HASH_MISMATCH`, or `SOURCE_UNAVAILABLE`.
@@ -181,11 +170,11 @@ All six academic experiments were executed against live integrations (`scripts/r
 
 ### Live 5-Minute Demonstration Sequence
 1. **Dashboard Overview:** Confirm `FastAPI Operational`, PostgreSQL connected, Neo4j AuraDB connected.
-2. **Provenance Analyzer:** Click **Import UCI hour.csv** → show `17,379 × 17` schema, DOI `10.24432/C5W894`, `CC BY 4.0`, computed SHA-256, and Declared vs. Observed Evidence.
-3. **Tampering Demo:** Click **Run Tampering Demo** → show modified copy (`cnt` altered), new SHA-256, and `HASH_MISMATCH`.
-4. **Dataset-Aware AI Agent:** Open **AI Workflow & ML**, keep verified `hour.csv` selected, run *"Bike Demand & Seasons"* → inspect `DATASET_USED`, `dataset_analysis_tool` evidence (`3,292,679` rentals, Fall highest), and Gemini's grounded answer.
-5. **Optional ML Provenance:** Click **Train RandomForestRegressor** → show dataset hash binding, dropped leakage columns (`casual`, `registered`), MAE/RMSE/$R^2$, and live sample inference.
-6. **Provenance Explorer (Neo4j):** Show `DataSource → Dataset → DatasetFile → SHA256Hash → VerificationEvent` and `Dataset → Workflow → Tool → Evidence → Decision`.
+2. **Provenance Analyzer:** Upload any CSV/JSON dataset (with optional source URL comparison) → show extracted schema, computed SHA-256, and Declared vs. Observed Evidence.
+3. **Tampering Demo:** Click **Run Tampering Demo** → show isolated modified copy, new SHA-256, and `HASH_MISMATCH`.
+4. **Dataset-Aware AI Agent:** Open **AI Workflow & ML**, select your verified dataset, run a natural-language question → inspect `DATASET_USED`, `dataset_analysis_tool` deterministic summary, and Gemini's grounded answer.
+5. **Optional ML Provenance:** Select a numeric target column on a compatible tabular CSV and click **Train RandomForestRegressor** → show dataset hash binding, excluded columns, MAE/RMSE/$R^2$, and live sample inference.
+6. **Provenance Graph (Neo4j):** Show `DataSource → Dataset → DatasetFile → SHA256Hash → VerificationEvent` and `Dataset → Workflow → Tool → Evidence → Decision`.
 7. **Impact Analysis & Trust:** Simulate integrity failure on the dataset or select tampered dataset → show Trust Index drop (`35/100`) and BFS traversal flagging the dependent workflow decision as `INTEGRITY_REVIEW_REQUIRED`.
 8. **Reports:** Open **Reports**, generate **PDF + JSON Provenance Manifest**, and download the formatted `.pdf`.
 
@@ -193,8 +182,8 @@ All six academic experiments were executed against live integrations (`scripts/r
 - **Q: Does ProofMesh prove a dataset is factually true?**
   *No. SHA-256 proves byte-for-byte equality against a reference, and provenance logs prove what the agent used and computed. Factual truthfulness requires domain validation.*
 - **Q: Is ProofMesh an AI model that needs training?**
-  *No. ProofMesh is a provenance and trust framework. The Gemini agent uses pre-trained inference via LangChain + controlled Pandas tools, while the Random Forest Regressor is an optional experiment showing ML training provenance.*
-- **Q: How do you prevent target leakage in the Bike Sharing ML experiment?**
-  *Because `cnt = casual + registered`, both `casual` and `registered` (along with `instant` and `dteday`) are explicitly excluded from `X` before `train_test_split`.*
+  *No. ProofMesh is a provenance and trust framework. The Gemini agent uses pre-trained inference via LangChain + controlled Pandas tools, while the Random Forest Regressor is an optional experiment on user-selected CSVs showing ML training provenance.*
+- **Q: How does ProofMesh handle missing dataset files after container restarts?**
+  *`DatasetRecord` and `Upload` expose `file_available`, missing-file actions return structured HTTP `409 Conflict` guidance without silently substituting another dataset, and users can either re-upload the matching file (`HASH_MATCH` verified against the original digest) or delete stale records.*
 - **Q: What happens when a dataset's hash mismatches?**
   *ProofMesh marks `HASH_MISMATCH`, drops confidence index to `Low (Integrity Compromised)`, logs a `VerificationEvent`, and uses BFS Impact Analysis to flag downstream decisions as `INTEGRITY_REVIEW_REQUIRED` rather than silently trusting them.*

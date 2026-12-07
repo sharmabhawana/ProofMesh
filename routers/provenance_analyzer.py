@@ -2,11 +2,11 @@
 ProofMesh — Universal Data Provenance Analyzer Router
 
 Exposes endpoints for:
-- One-click official UCI Bike Sharing Dataset import (hour.csv / day.csv)
 - Method A: File upload provenance ingestion (CSV, JSON, JSONL, TXT, ZIP <= 25 MB)
 - Method B: SSRF-safe online dataset URL ingestion
 - Method C: File upload + online source URL byte-for-byte SHA-256 comparison
-- Tampering demonstration on an isolated modified copy of hour.csv
+- Re-upload recovery and safe cleanup for ephemeral storage resilience
+- Tampering demonstration on an isolated modified copy of an ingested dataset
 - Controlled integrity-failure simulation / verification event logging
 - Dataset listing, details, verification events, and fingerprint comparison
 """
@@ -21,25 +21,22 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 from pydantic import BaseModel, Field
 
 from auth.db_session import get_db_session
-from auth.models import DatasetRecord, VerificationEventRecord, Workflow
+from auth.models import DatasetRecord, VerificationEventRecord, Workflow, resolve_storage_path
 from auth.security import get_current_user
 from security_utils import MAX_DOWNLOAD_BYTES
 from universal_analyzer import (
     ALLOWED_DATASET_EXTENSIONS,
+    ANALYZER_STORAGE_DIR,
     CRYPTOGRAPHIC_SCOPE_NOTE,
-    UCI_BIKE_SHARING_METADATA,
     IntegrityStatus,
     analyze_dataset_payload,
     compute_sha256,
     create_tampered_copy_from_dataset,
+    extract_dataset_profile,
     register_dataset_lifecycle_in_neo4j,
 )
 
 router = APIRouter(prefix="/api/analyzer", tags=["Universal Provenance Analyzer"])
-
-
-class ImportUCIBenchmarkRequest(BaseModel):
-    target_file: str = Field(default="hour.csv", pattern="^(hour\\.csv|day\\.csv)$")
 
 
 class FetchUrlRequest(BaseModel):
@@ -55,7 +52,7 @@ class FetchUrlRequest(BaseModel):
 class TamperExperimentRequest(BaseModel):
     dataset_id: Optional[str] = None
     row_index: int = Field(default=0, ge=0, le=100000)
-    target_column: str = Field(default="cnt", max_length=64)
+    target_column: Optional[str] = Field(default=None, max_length=64)
     delta: int = Field(default=500)
 
 
@@ -144,45 +141,6 @@ def _persist_analysis_result(
         saved["sample_rows"] = analysis.get("sample_rows", [])
         saved["cryptographic_scope_note"] = CRYPTOGRAPHIC_SCOPE_NOTE
         return saved
-
-
-@router.get("/uci-metadata")
-def get_uci_benchmark_metadata():
-    """Return official UCI Bike Sharing Dataset citation and attribution metadata."""
-    return {
-        "benchmark": UCI_BIKE_SHARING_METADATA,
-        "cryptographic_scope_note": CRYPTOGRAPHIC_SCOPE_NOTE,
-    }
-
-
-@router.post("/import-uci-benchmark", status_code=status.HTTP_201_CREATED)
-def import_uci_bike_benchmark(
-    req: ImportUCIBenchmarkRequest,
-    current_user: dict = Depends(get_current_user),
-):
-    """
-    One-click official UCI Bike Sharing Dataset import.
-    Downloads from https://archive.ics.uci.edu/static/public/275/bike+sharing+dataset.zip,
-    records actual retrieval timestamp, dimensions, SHA-256 hash, Readme attribution,
-    persists to PostgreSQL, and registers Neo4j lifecycle graph.
-    """
-    analysis = analyze_dataset_payload(
-        content_bytes=None,
-        filename=req.target_file,
-        input_method="uci_benchmark",
-        source_url=UCI_BIKE_SHARING_METADATA["archive_download_url"],
-        dataset_name=f"Bike Sharing Dataset ({req.target_file})",
-        declared_origin=UCI_BIKE_SHARING_METADATA["official_page_url"],
-        publisher=UCI_BIKE_SHARING_METADATA["repository"],
-        license_str=UCI_BIKE_SHARING_METADATA["license"],
-        version="UCI Dataset 275",
-        doi=UCI_BIKE_SHARING_METADATA["doi"],
-        target_file_in_archive=req.target_file,
-    )
-    if analysis["verification_status"] == IntegrityStatus.SOURCE_UNAVAILABLE:
-        raise HTTPException(status_code=502, detail=analysis["explanation"])
-
-    return _persist_analysis_result(analysis, current_user["id"], event_type="UCI_BENCHMARK_IMPORT")
 
 
 @router.post("/upload-file", status_code=status.HTTP_201_CREATED)
@@ -312,7 +270,7 @@ def run_dataset_tamper_experiment(
     current_user: dict = Depends(get_current_user),
 ):
     """
-    Create an isolated modified copy of an ingested dataset (default: latest hour.csv),
+    Create an isolated modified copy of an ingested dataset,
     alter a value, compute its modified SHA-256, compare against the original reference,
     demonstrate HASH_MISMATCH, and record verification + Neo4j events.
     """
@@ -325,7 +283,7 @@ def run_dataset_tamper_experiment(
             target = query.filter(DatasetRecord.dataset_id == req.dataset_id).first()
         else:
             target = (
-                query.filter(DatasetRecord.filename == "hour.csv")
+                query.filter(DatasetRecord.is_integrity_compromised == False)
                 .order_by(DatasetRecord.created_at.desc())
                 .first()
             ) or query.order_by(DatasetRecord.created_at.desc()).first()
@@ -333,10 +291,19 @@ def run_dataset_tamper_experiment(
         if not target:
             raise HTTPException(
                 status_code=404,
-                detail="No baseline dataset found. Import the UCI Bike Sharing Dataset or upload a dataset first.",
+                detail="No baseline dataset found. Upload or fetch a dataset first.",
             )
 
         orig = target.to_dict()
+
+    if not orig.get("file_available"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Dataset file '{orig['filename']}' is no longer available on server storage "
+                "(for example after a container restart). Re-upload the file or delete this stale record."
+            ),
+        )
 
     try:
         tampered = create_tampered_copy_from_dataset(
@@ -350,6 +317,8 @@ def run_dataset_tamper_experiment(
             target_column=req.target_column,
             delta=req.delta,
         )
+    except FileNotFoundError as err:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(err))
     except Exception as err:
         raise HTTPException(status_code=400, detail=f"Tampering experiment failed: {err}")
 
@@ -358,6 +327,136 @@ def run_dataset_tamper_experiment(
     saved["original_sha256"] = orig["sha256_hash"]
     saved["change_description"] = tampered.get("change_description")
     return saved
+
+
+@router.post("/datasets/{dataset_id}/reupload")
+async def reupload_missing_dataset_file(
+    dataset_id: str,
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Restore a missing dataset file on server storage (for example after an ephemeral restart).
+    Verifies the re-uploaded bytes against the original recorded SHA-256 digest.
+    """
+    filename = Path(file.filename or "dataset.csv").name
+    ext = Path(filename).suffix.lower()
+    if ext not in ALLOWED_DATASET_EXTENSIONS or ext == ".zip":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file format '{ext}' for recovery. Upload CSV, JSON, JSONL, or TXT.",
+        )
+
+    content = await file.read()
+    if len(content) > MAX_DOWNLOAD_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File exceeds maximum allowed size of {MAX_DOWNLOAD_BYTES // (1024 * 1024)} MB.",
+        )
+
+    try:
+        profile = extract_dataset_profile(content, filename)
+    except Exception as parse_err:
+        raise HTTPException(status_code=400, detail=f"Re-uploaded dataset could not be parsed: {parse_err}")
+
+    new_sha256 = compute_sha256(content)
+    with get_db_session() as session:
+        rec = session.query(DatasetRecord).filter(DatasetRecord.dataset_id == dataset_id).first()
+        if not rec:
+            raise HTTPException(status_code=404, detail="Dataset record not found.")
+        if rec.user_id != current_user["id"] and current_user["role"] != "admin":
+            raise HTTPException(status_code=403, detail="Access denied.")
+
+        ANALYZER_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+        dest_path = ANALYZER_STORAGE_DIR / f"{rec.dataset_id}_{filename}"
+        with open(dest_path, "wb") as f:
+            f.write(content)
+
+        original_sha = rec.reference_sha256 or rec.sha256_hash
+        matched_original = new_sha256 == rec.sha256_hash
+
+        rec.storage_path = str(dest_path.as_posix())
+        rec.filename = filename
+        rec.file_type = profile["file_type"]
+        rec.file_size = profile["file_size"]
+        rec.row_count = profile["row_count"]
+        rec.column_count = profile["column_count"]
+        rec.columns_json = json.dumps(profile["columns"])
+        rec.hash_generated_at = datetime.now(timezone.utc)
+
+        if matched_original:
+            status_str = rec.verification_status
+            event_type = "FILE_REUPLOAD_VERIFIED"
+            explanation = (
+                f"Restored missing dataset file '{filename}'. Re-uploaded bytes match the "
+                f"stored SHA-256 digest ({new_sha256[:16]}...)."
+            )
+        else:
+            rec.reference_sha256 = original_sha
+            rec.sha256_hash = new_sha256
+            rec.verification_status = IntegrityStatus.HASH_MISMATCH
+            rec.comparison_result = IntegrityStatus.HASH_MISMATCH
+            rec.is_integrity_compromised = True
+            status_str = IntegrityStatus.HASH_MISMATCH
+            event_type = "FILE_REUPLOAD_HASH_MISMATCH"
+            explanation = (
+                f"Restored file '{filename}', but its SHA-256 ({new_sha256[:16]}...) differs "
+                f"from the previously recorded digest ({original_sha[:16]}...)."
+            )
+
+        event_id = f"vev_{uuid.uuid4().hex[:12]}"
+        ev = VerificationEventRecord(
+            event_id=event_id,
+            dataset_id=rec.dataset_id,
+            user_id=current_user["id"],
+            event_type=event_type,
+            status=status_str,
+            computed_sha256=new_sha256,
+            reference_sha256=original_sha,
+            source_url=rec.source_url,
+            explanation=explanation,
+            details_json=json.dumps({"matched_original": matched_original, "restored_path": rec.storage_path}),
+        )
+        session.add(ev)
+        session.flush()
+        d_dict = rec.to_dict()
+        d_dict["explanation"] = explanation
+        d_dict["reupload_matched_original"] = matched_original
+
+    neo_ok, neo_msg = register_dataset_lifecycle_in_neo4j(d_dict, event_id=event_id)
+    d_dict["neo4j_registered"] = neo_ok
+    d_dict["neo4j_message"] = neo_msg
+    return d_dict
+
+
+@router.delete("/datasets/{dataset_id}")
+def delete_analyzed_dataset(
+    dataset_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Safely remove a dataset record, its verification events, and its stored local file."""
+    with get_db_session() as session:
+        rec = session.query(DatasetRecord).filter(DatasetRecord.dataset_id == dataset_id).first()
+        if not rec:
+            raise HTTPException(status_code=404, detail="Dataset not found.")
+        if rec.user_id != current_user["id"] and current_user["role"] != "admin":
+            raise HTTPException(status_code=403, detail="Access denied.")
+
+        resolved = resolve_storage_path(rec.storage_path, subdir="analyzer_datasets")
+        if resolved and resolved.exists() and resolved.is_file():
+            try:
+                allowed_dir = ANALYZER_STORAGE_DIR.resolve()
+                if str(resolved.resolve()).startswith(str(allowed_dir)):
+                    resolved.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+        session.query(VerificationEventRecord).filter(
+            VerificationEventRecord.dataset_id == dataset_id
+        ).delete()
+        session.delete(rec)
+
+    return {"deleted": True, "dataset_id": dataset_id}
 
 
 @router.post("/datasets/{dataset_id}/flag-integrity")

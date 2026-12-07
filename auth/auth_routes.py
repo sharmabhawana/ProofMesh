@@ -252,6 +252,13 @@ def login_user(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Access Restricted: Account '{user['username']}' is an Administrator. Please use the Admin Portal tab to sign in.",
             )
+    elif is_owner_admin(dict(user)):
+        record_admin_audit_log(
+            action="ADMIN_LOGIN_SUCCESS",
+            actor_user_id=user["id"],
+            actor_email=user["email"],
+            ip_address=client_ip,
+        )
 
     token = create_access_token(user["id"], role=user["role"])
 
@@ -377,7 +384,7 @@ def admin_update_user(
 
 class GoogleAuthRequest(BaseModel):
     credential: str = Field(min_length=20)
-    portal: str = Field(default="user", pattern="^(user|admin)$")
+    portal: str = Field(default="unified", pattern="^(user|admin|unified)$")
 
 
 def _resolve_google_client_id() -> str:
@@ -479,7 +486,7 @@ def google_oauth_login(data: GoogleAuthRequest, request: Request):
             detail="Your account has been disabled. Contact an administrator.",
         )
 
-    # Portal & role scoping
+    # Portal & role scoping (unified permits verified owner admin or standard users cleanly)
     user_dict = dict(user)
     if data.portal == "admin":
         if not is_owner_admin(user_dict):
@@ -493,11 +500,14 @@ def google_oauth_login(data: GoogleAuthRequest, request: Request):
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access Denied: This Google account is not authorized as an Owner Administrator.",
             )
-    elif user_dict["role"] == "admin":
+    elif data.portal == "user" and user_dict["role"] == "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Administrator accounts must sign in through the Admin Portal tab.",
         )
+    elif data.portal == "unified" and user_dict["role"] == "admin" and not is_owner_admin(user_dict):
+        # Downgrade non-owner admin rows safely on unified login if ADMIN_EMAIL changed
+        user_dict["role"] = "user"
 
     token = create_access_token(user_dict["id"], role=user_dict["role"])
     record_admin_audit_log(

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import authService from "../services/authService";
 import { useAuth } from "../context/useAuth";
 
-export default function GoogleSignInButton({ portal = "user", onSuccess, onError }) {
+export default function GoogleSignInButton({ portal = "unified", onSuccess, onError }) {
   const { googleLogin } = useAuth();
   const btnRef = useRef(null);
   const [clientId, setClientId] = useState(() => import.meta.env.VITE_GOOGLE_CLIENT_ID || "");
@@ -78,22 +78,7 @@ export default function GoogleSignInButton({ portal = "user", onSuccess, onError
   }, [clientId, portal, googleLogin, onSuccess, onError]);
 
   if (!clientId) {
-    return (
-      <div
-        style={{
-          marginTop: "12px",
-          padding: "10px 12px",
-          borderRadius: "8px",
-          border: "1px dashed var(--border)",
-          background: "var(--panel-soft)",
-          fontSize: "11.5px",
-          color: "var(--muted)",
-          textAlign: "center",
-        }}
-      >
-        <strong>Continue with Google:</strong> Requires <code>GOOGLE_OAUTH_CLIENT_ID</code> in Render / Google Cloud Console OAuth 2.0 configuration.
-      </div>
-    );
+    return null;
   }
 
   return (

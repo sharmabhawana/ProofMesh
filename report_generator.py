@@ -17,7 +17,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from universal_analyzer import CRYPTOGRAPHIC_SCOPE_NOTE, UCI_BIKE_SHARING_METADATA
+from universal_analyzer import CRYPTOGRAPHIC_SCOPE_NOTE
 
 
 def _esc(val: Any) -> str:
@@ -37,14 +37,10 @@ def build_provenance_manifest_payload(
     """Assemble the canonical JSON Provenance Manifest with all required Section 13 sections."""
     now_iso = datetime.now(timezone.utc).isoformat()
     ds = dataset_dict or {}
-    is_uci = bool(
-        (ds.get("doi") == UCI_BIKE_SHARING_METADATA["doi"])
-        or ("hour.csv" in str(ds.get("filename", "")).lower())
-        or ("day.csv" in str(ds.get("filename", "")).lower())
-    )
+    declared = ds.get("declared_metadata") or {}
     citation = (
-        (ds.get("declared_metadata") or {}).get("citation")
-        or (UCI_BIKE_SHARING_METADATA["citation"] if is_uci else f"Dataset '{ds.get('dataset_name', 'ProofMesh Artifact')}'; SHA-256: {ds.get('sha256_hash', 'N/A')}")
+        declared.get("citation")
+        or f"Dataset '{ds.get('dataset_name', 'ProofMesh Artifact')}'; SHA-256: {ds.get('sha256_hash', 'N/A')}"
     )
 
     return {

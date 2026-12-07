@@ -7,13 +7,12 @@ import {
   ShieldCheck,
   AlertTriangle,
   CheckCircle2,
-  Database,
   Play,
   Network,
   FileText,
-  Download,
   RefreshCw,
   Info,
+  Trash2,
 } from "lucide-react";
 import dashboardService from "../services/dashboardService";
 
@@ -27,7 +26,6 @@ const STATUS_STYLE = {
 };
 
 export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, onRunWorkflowWithDataset }) {
-  const [uciMeta, setUciMeta] = useState(null);
   const [datasets, setDatasets] = useState([]);
   const [activeResult, setActiveResult] = useState(null);
   const [inputTab, setInputTab] = useState("upload"); // "upload" | "url" | "compare_url"
@@ -66,41 +64,23 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
 
   useEffect(() => {
     let active = true;
-    Promise.allSettled([dashboardService.getUciMetadata(), dashboardService.getAnalyzedDatasets()]).then(
-      ([metaRes, dsRes]) => {
+    dashboardService
+      .getAnalyzedDatasets()
+      .then((list) => {
         if (!active) return;
-        if (metaRes.status === "fulfilled") setUciMeta(metaRes.value);
-        if (dsRes.status === "fulfilled") {
-          const list = dsRes.value || [];
-          setDatasets(list);
-          if (list.length > 0) setActiveResult(list[0]);
-          if (list.length >= 2) {
-            setCmpA(list[0].dataset_id);
-            setCmpB(list[1].dataset_id);
-          }
+        const rows = list || [];
+        setDatasets(rows);
+        if (rows.length > 0) setActiveResult(rows[0]);
+        if (rows.length >= 2) {
+          setCmpA(rows[0].dataset_id);
+          setCmpB(rows[1].dataset_id);
         }
-      }
-    );
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
   }, []);
-
-  const handleImportUci = async (targetCsv) => {
-    setBusyAction(`uci_${targetCsv}`);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await dashboardService.importUciBenchmark(targetCsv);
-      setActiveResult(res);
-      setNotice(`Imported official UCI Bike Sharing (${targetCsv}) with SHA-256: ${res.sha256_hash.slice(0, 16)}...`);
-      await refreshDatasets();
-    } catch (err) {
-      setError(err?.response?.data?.detail || "Failed to import UCI Bike Sharing Dataset.");
-    } finally {
-      setBusyAction(null);
-    }
-  };
 
   const handleSubmitAnalysis = async (e) => {
     e.preventDefault();
@@ -170,14 +150,50 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
     setNotice(null);
     try {
       const targetId = activeResult && !activeResult.is_integrity_compromised ? activeResult.dataset_id : undefined;
-      const res = await dashboardService.runTamperExperiment({ dataset_id: targetId, row_index: 0, target_column: "cnt", delta: 500 });
+      const res = await dashboardService.runTamperExperiment({ dataset_id: targetId, row_index: 0, delta: 500 });
       setActiveResult(res);
       setNotice(
         `Tamper demo executed: ${res.verification_status}. ${res.change_description || "Modified copy hash differs from trusted original."}`
       );
       await refreshDatasets();
     } catch (err) {
-      setError(err?.response?.data?.detail || "Unable to run tampering demonstration. Import hour.csv first.");
+      setError(err?.response?.data?.detail || "Unable to run tampering demonstration. Upload a dataset first.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleReuploadMissing = async (datasetId, selectedFile) => {
+    if (!selectedFile) return;
+    setBusyAction(`reupload_${datasetId}`);
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await dashboardService.reuploadDatasetFile(datasetId, selectedFile);
+      setActiveResult(updated);
+      setNotice(updated.explanation || "Dataset file restored successfully.");
+      await refreshDatasets();
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Failed to restore missing dataset file.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDeleteDataset = async (datasetId) => {
+    setBusyAction(`delete_${datasetId}`);
+    setError(null);
+    setNotice(null);
+    try {
+      await dashboardService.deleteAnalyzedDataset(datasetId);
+      setNotice(`Dataset record '${datasetId}' removed.`);
+      const updated = datasets.filter((d) => d.dataset_id !== datasetId);
+      setDatasets(updated);
+      if (activeResult?.dataset_id === datasetId) {
+        setActiveResult(updated[0] || null);
+      }
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Failed to delete dataset record.");
     } finally {
       setBusyAction(null);
     }
@@ -212,7 +228,6 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
   };
 
   const statusMeta = STATUS_STYLE[activeResult?.verification_status] || STATUS_STYLE.SOURCE_UNVERIFIED;
-  const bench = uciMeta?.benchmark;
 
   return (
     <div className="page" style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
@@ -221,67 +236,29 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
           <span className="badge">Universal Data Provenance Analyzer</span>
           <h2>Dataset Ingestion, Traceability &amp; SHA-256 Verification</h2>
           <p>
-            Analyze datasets via local upload, online URL, or file-vs-source comparison. Strictly separates user-declared metadata from independently observed cryptographic evidence.
+            Analyze your own datasets via local file upload, SSRF-protected online URL, or cryptographic file-vs-source comparison. Strictly separates user-declared metadata from independently observed cryptographic evidence.
           </p>
         </div>
-        <button
-          type="button"
-          className="button button-secondary"
-          onClick={refreshDatasets}
-          style={{ height: "38px" }}
-        >
-          <RefreshCw size={15} />
-          <span>Refresh Registry</span>
-        </button>
-      </div>
-
-      {/* Fixed UCI Benchmark Banner */}
-      <div className="panel" style={{ padding: "20px", border: "1px solid var(--border)" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "16px", flexWrap: "wrap" }}>
-          <div style={{ maxWidth: 680 }}>
-            <div className="eyebrow">OFFICIAL BENCHMARK DATASET · UCI ML REPOSITORY</div>
-            <h3 style={{ margin: "4px 0 6px" }}>
-              {bench?.dataset_name || "Bike Sharing Dataset"} (DOI: {bench?.doi || "10.24432/C5W894"})
-            </h3>
-            <p style={{ fontSize: "12.5px", color: "var(--muted)", margin: "0 0 8px", lineHeight: 1.5 }}>
-              Contributor: <strong>{bench?.contributor || "Hadi Fanaee-T"}</strong> · License:{" "}
-              <strong>{bench?.license || "CC BY 4.0"}</strong> · Primary: <code>hour.csv</code> · Comparison:{" "}
-              <code>day.csv</code>
-            </p>
-            <p style={{ fontSize: "11.5px", color: "var(--muted)", margin: 0 }}>
-              Citation: {bench?.citation || "Fanaee-T, H. (2013). Bike Sharing Dataset [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C5W894"}
-            </p>
-          </div>
-          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
-            <button
-              type="button"
-              className="button button-primary"
-              disabled={busyAction !== null}
-              onClick={() => handleImportUci("hour.csv")}
-            >
-              <Download size={15} />
-              <span>{busyAction === "uci_hour.csv" ? "Importing..." : "Import UCI hour.csv"}</span>
-            </button>
-            <button
-              type="button"
-              className="button button-secondary"
-              disabled={busyAction !== null}
-              onClick={() => handleImportUci("day.csv")}
-            >
-              <Database size={15} />
-              <span>{busyAction === "uci_day.csv" ? "Importing..." : "Import UCI day.csv"}</span>
-            </button>
-            <button
-              type="button"
-              className="button button-secondary"
-              disabled={busyAction !== null}
-              onClick={handleTamperDemo}
-              style={{ borderColor: "rgba(239, 68, 68, 0.35)", color: "#ef4444" }}
-            >
-              <AlertTriangle size={15} />
-              <span>{busyAction === "tamper" ? "Simulating..." : "Run Tampering Demo"}</span>
-            </button>
-          </div>
+        <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
+          <button
+            type="button"
+            className="button button-secondary"
+            disabled={busyAction !== null || datasets.length === 0}
+            onClick={handleTamperDemo}
+            style={{ height: "38px", borderColor: "rgba(239, 68, 68, 0.35)", color: "#ef4444" }}
+          >
+            <AlertTriangle size={15} />
+            <span>{busyAction === "tamper" ? "Simulating..." : "Run Tampering Demo"}</span>
+          </button>
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={refreshDatasets}
+            style={{ height: "38px" }}
+          >
+            <RefreshCw size={15} />
+            <span>Refresh Registry</span>
+          </button>
         </div>
       </div>
 
@@ -362,7 +339,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                 </label>
                 <input
                   type="url"
-                  placeholder="https://archive.ics.uci.edu/static/public/275/bike+sharing+dataset.zip"
+                  placeholder="https://example.org/datasets/sample.csv"
                   value={sourceUrl}
                   onChange={(e) => setSourceUrl(e.target.value)}
                   style={{ width: "100%", padding: "9px 12px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12.5px" }}
@@ -377,7 +354,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                 </label>
                 <input
                   type="text"
-                  placeholder="e.g. Bike Sharing hour.csv"
+                  placeholder="e.g. Sales Metrics Q4"
                   value={datasetName}
                   onChange={(e) => setDatasetName(e.target.value)}
                   style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12px" }}
@@ -389,7 +366,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                 </label>
                 <input
                   type="text"
-                  placeholder="hour.csv or day.csv"
+                  placeholder="Optional inner filename"
                   value={targetFile}
                   onChange={(e) => setTargetFile(e.target.value)}
                   style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12px" }}
@@ -404,7 +381,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                 </label>
                 <input
                   type="text"
-                  placeholder="UCI ML Repository"
+                  placeholder="Optional publisher or source"
                   value={publisher}
                   onChange={(e) => setPublisher(e.target.value)}
                   style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12px" }}
@@ -483,7 +460,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
           <h3 style={{ margin: "0 0 12px" }}>Provenance &amp; Evidence Inspector</h3>
           {!activeResult ? (
             <p style={{ color: "var(--muted)", fontSize: "13px" }}>
-              Import the UCI Bike Sharing Dataset or analyze a file/URL on the left to inspect cryptographic metadata and provenance evidence.
+              Upload a dataset file or analyze an online URL on the left to inspect cryptographic metadata and provenance evidence.
             </p>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
@@ -570,6 +547,54 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                 </div>
               )}
 
+              {/* Missing Storage File Recovery Notice */}
+              {activeResult.file_available === false && (
+                <div
+                  style={{
+                    padding: "12px 14px",
+                    borderRadius: "8px",
+                    background: "rgba(245, 158, 11, 0.12)",
+                    border: "1px solid rgba(245, 158, 11, 0.35)",
+                    color: "#f59e0b",
+                    fontSize: "12px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "8px",
+                  }}
+                >
+                  <div>
+                    <strong>Server File Unavailable:</strong> The underlying file is missing on server storage (for example after a container restart). Re-upload the matching file to restore Pandas analysis &amp; ML eligibility without silent fallback.
+                  </div>
+                  <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+                    <label className="button button-secondary" style={{ fontSize: "11.5px", cursor: "pointer" }}>
+                      <UploadCloud size={14} />
+                      <span>
+                        {busyAction === `reupload_${activeResult.dataset_id}` ? "Restoring..." : "Re-upload Matching File"}
+                      </span>
+                      <input
+                        type="file"
+                        accept=".csv,.json,.jsonl,.txt"
+                        style={{ display: "none" }}
+                        onChange={(e) => {
+                          const picked = e.target.files?.[0];
+                          if (picked) handleReuploadMissing(activeResult.dataset_id, picked);
+                          e.target.value = "";
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="button button-secondary"
+                      style={{ fontSize: "11.5px", color: "#ef4444", borderColor: "rgba(239,68,68,0.35)" }}
+                      onClick={() => handleDeleteDataset(activeResult.dataset_id)}
+                    >
+                      <Trash2 size={14} />
+                      <span>Delete Stale Record</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Quick Cross-Module Actions */}
               <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", paddingTop: "6px" }}>
                 <button
@@ -614,6 +639,16 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                 >
                   <FileText size={14} />
                   <span>{busyAction === "manifest" ? "Generating..." : "Export PDF & JSON Manifest"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  style={{ fontSize: "12px", color: "#ef4444" }}
+                  disabled={busyAction !== null}
+                  onClick={() => handleDeleteDataset(activeResult.dataset_id)}
+                >
+                  <Trash2 size={14} />
+                  <span>Delete</span>
                 </button>
               </div>
             </div>
@@ -666,7 +701,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
 
         {datasets.length === 0 ? (
           <p style={{ color: "var(--muted)", fontSize: "13px", margin: 0 }}>
-            No datasets analyzed yet. Click &quot;Import UCI hour.csv&quot; above to begin.
+            No datasets analyzed yet. Upload a CSV, JSON, JSONL, TXT, or ZIP file above to begin.
           </p>
         ) : (
           <div style={{ overflowX: "auto" }}>
@@ -677,7 +712,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                   <th style={{ padding: "10px 12px" }}>File &amp; Shape</th>
                   <th style={{ padding: "10px 12px" }}>SHA-256</th>
                   <th style={{ padding: "10px 12px" }}>Status</th>
-                  <th style={{ padding: "10px 12px" }}>Source</th>
+                  <th style={{ padding: "10px 12px" }}>Storage</th>
                 </tr>
               </thead>
               <tbody>
@@ -699,7 +734,9 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                           {ds.verification_status}
                         </span>
                       </td>
-                      <td style={{ padding: "10px 12px", color: "var(--muted)" }}>{ds.source_platform}</td>
+                      <td style={{ padding: "10px 12px", color: ds.file_available === false ? "#f59e0b" : "var(--muted)" }}>
+                        {ds.file_available === false ? "Missing (Re-upload)" : ds.source_platform}
+                      </td>
                     </tr>
                   );
                 })}

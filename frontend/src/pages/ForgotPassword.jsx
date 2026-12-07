@@ -6,12 +6,10 @@ import {
   CheckCircle,
   AlertCircle,
   Loader,
-  KeyRound,
 } from "lucide-react";
 import authService from "../services/authService";
 
-export default function ForgotPassword({ onBackToLogin, mode = "user" }) {
-  const isAdmin = mode === "admin";
+export default function ForgotPassword({ onBackToLogin }) {
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -26,7 +24,6 @@ export default function ForgotPassword({ onBackToLogin, mode = "user" }) {
       return;
     }
 
-    // Basic email format validation
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setError("Please enter a valid email address.");
       return;
@@ -36,11 +33,7 @@ export default function ForgotPassword({ onBackToLogin, mode = "user" }) {
     setError(null);
 
     try {
-      if (isAdmin) {
-        await authService.adminForgotPassword(cleanEmail);
-      } else {
-        await authService.forgotPassword(cleanEmail);
-      }
+      await authService.forgotPassword(cleanEmail);
       setSubmitted(true);
     } catch (err) {
       const detail =
@@ -52,13 +45,9 @@ export default function ForgotPassword({ onBackToLogin, mode = "user" }) {
     }
   };
 
-  const accentColor = isAdmin ? "#f59e0b" : "#3b82f6";
-  const accentGradient = isAdmin
-    ? "linear-gradient(135deg, #f59e0b 0%, #d97706 100%)"
-    : "linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%)";
-  const accentShadow = isAdmin
-    ? "rgba(245, 158, 11, 0.35)"
-    : "rgba(59, 130, 246, 0.3)";
+  const accentColor = "#3b82f6";
+  const accentGradient = "linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%)";
+  const accentShadow = "rgba(59, 130, 246, 0.3)";
 
   return (
     <div
@@ -80,7 +69,7 @@ export default function ForgotPassword({ onBackToLogin, mode = "user" }) {
           width: "100%",
           maxWidth: "450px",
           background: "var(--panel)",
-          border: `1px solid ${isAdmin ? "rgba(245, 158, 11, 0.4)" : "var(--border)"}`,
+          border: "1px solid var(--border)",
           borderRadius: "16px",
           padding: "36px 32px",
           boxShadow: "var(--shadow)",
@@ -102,7 +91,7 @@ export default function ForgotPassword({ onBackToLogin, mode = "user" }) {
               boxShadow: `0 6px 18px ${accentShadow}`,
             }}
           >
-            {isAdmin ? <KeyRound size={26} /> : <ShieldCheck size={28} />}
+            <ShieldCheck size={28} />
           </div>
           <div
             style={{
@@ -113,12 +102,12 @@ export default function ForgotPassword({ onBackToLogin, mode = "user" }) {
               letterSpacing: "0.08em",
               padding: "3px 8px",
               borderRadius: "5px",
-              background: isAdmin ? "rgba(245, 158, 11, 0.15)" : "rgba(59, 130, 246, 0.15)",
+              background: "rgba(59, 130, 246, 0.15)",
               color: accentColor,
               marginBottom: "8px",
             }}
           >
-            {isAdmin ? "Administrator Portal" : "Account Recovery"}
+            Account Recovery
           </div>
           <h2
             style={{
@@ -128,7 +117,7 @@ export default function ForgotPassword({ onBackToLogin, mode = "user" }) {
               margin: 0,
             }}
           >
-            {isAdmin ? "Administrator Password Recovery" : "Reset Your Password"}
+            Reset Your Password
           </h2>
           <p
             style={{
@@ -138,9 +127,7 @@ export default function ForgotPassword({ onBackToLogin, mode = "user" }) {
               lineHeight: 1.5,
             }}
           >
-            {isAdmin
-              ? "Enter your registered administrator email address to receive a secure recovery link."
-              : "Enter your registered email address and we'll send you a secure reset link."}
+            Enter your registered email address and we'll send you a secure reset link.
           </p>
         </div>
 
@@ -183,16 +170,14 @@ export default function ForgotPassword({ onBackToLogin, mode = "user" }) {
                     margin: 0,
                   }}
                 >
-                  {isAdmin
-                    ? "If an administrator account with that email exists, we've sent a password reset link. The link will expire in 15 minutes."
-                    : "If an account with that email exists, we've sent a password reset link. The link will expire in 15 minutes."}
+                  If an account with that email exists, we've sent a password reset link. The link will expire in 15 minutes.
                 </p>
               </div>
             </div>
 
             <button
               type="button"
-              onClick={() => onBackToLogin(isAdmin ? "admin" : "user")}
+              onClick={() => onBackToLogin("user")}
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -210,7 +195,7 @@ export default function ForgotPassword({ onBackToLogin, mode = "user" }) {
               }}
             >
               <ArrowLeft size={15} />
-              {isAdmin ? "Back to Admin Sign In" : "Back to Sign In"}
+              Back to Sign In
             </button>
           </div>
         ) : (
@@ -255,7 +240,7 @@ export default function ForgotPassword({ onBackToLogin, mode = "user" }) {
                     marginBottom: "6px",
                   }}
                 >
-                  {isAdmin ? "Administrator Email Address" : "Email Address"}
+                  Email Address
                 </label>
                 <div style={{ position: "relative" }}>
                   <Mail
@@ -270,7 +255,7 @@ export default function ForgotPassword({ onBackToLogin, mode = "user" }) {
                   />
                   <input
                     type="email"
-                    placeholder={isAdmin ? "admin@domain.com" : "user@domain.com"}
+                    placeholder="user@domain.com"
                     autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
@@ -321,7 +306,7 @@ export default function ForgotPassword({ onBackToLogin, mode = "user" }) {
                 ) : (
                   <>
                     <Mail size={15} />
-                    {isAdmin ? "Send Admin Recovery Link" : "Send Reset Link"}
+                    Send Reset Link
                   </>
                 )}
               </button>
@@ -341,7 +326,7 @@ export default function ForgotPassword({ onBackToLogin, mode = "user" }) {
               Remember your password?{" "}
               <button
                 type="button"
-                onClick={() => onBackToLogin(isAdmin ? "admin" : "user")}
+                onClick={() => onBackToLogin("user")}
                 style={{
                   background: "none",
                   border: "none",
@@ -351,7 +336,7 @@ export default function ForgotPassword({ onBackToLogin, mode = "user" }) {
                   padding: 0,
                 }}
               >
-                {isAdmin ? "Back to Admin Sign In" : "Back to Sign In"}
+                Back to Sign In
               </button>
             </div>
           </>

@@ -8,6 +8,7 @@ import {
   Play,
   FileText,
   Bot,
+  Trash2,
 } from "lucide-react";
 import dashboardService from "../services/dashboardService";
 
@@ -90,6 +91,17 @@ export default function DatasetExplorer({ onNavigate, onImpactWithDataset, onRun
     }
   };
 
+  const handleDeleteDataset = async (datasetId) => {
+    setError(null);
+    try {
+      await dashboardService.deleteAnalyzedDataset(datasetId);
+      setSelectedDetail(null);
+      await refreshAll();
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Failed to delete dataset record.");
+    }
+  };
+
   return (
     <div className="page" style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
       <div className="page-header">
@@ -97,7 +109,7 @@ export default function DatasetExplorer({ onNavigate, onImpactWithDataset, onRun
           <span className="badge">Dataset Provenance Registry</span>
           <h2>Dataset Explorer</h2>
           <p>
-            Inspect ingested datasets, extracted column schemas, UCI attribution, verification event logs, evidence-based trust factors, and dependent AI workflows.
+            Inspect ingested datasets, extracted column schemas, source attribution, verification event logs, evidence-based trust factors, and dependent AI workflows.
           </p>
         </div>
         <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
@@ -152,6 +164,7 @@ export default function DatasetExplorer({ onNavigate, onImpactWithDataset, onRun
                     <div style={{ fontWeight: 650, fontSize: "12.5px" }}>{ds.dataset_name}</div>
                     <div style={{ fontSize: "11px", color: "var(--muted)", marginTop: "2px", fontFamily: "monospace" }}>
                       {ds.filename} · {ds.verification_status}
+                      {ds.file_available === false ? " · Missing File" : ""}
                     </div>
                   </button>
                 );
@@ -197,6 +210,15 @@ export default function DatasetExplorer({ onNavigate, onImpactWithDataset, onRun
                       <span>Restore HASH_MATCH</span>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    style={{ fontSize: "11.5px", color: "#ef4444" }}
+                    onClick={() => handleDeleteDataset(selectedDetail.dataset_id)}
+                  >
+                    <Trash2 size={14} />
+                    <span>Delete</span>
+                  </button>
                 </div>
               </div>
 

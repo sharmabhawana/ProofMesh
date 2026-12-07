@@ -2,18 +2,25 @@ import api from "./api";
 
 export const authService = {
   /**
-   * Log in user using OAuth2 password flow format with role scoping
+   * Log in user or authorized owner through unified authentication endpoint
    * @param {string} email - user's email address or username
    * @param {string} password - plain password
-   * @param {string} [portal="user"] - "admin" | "user"
+   * @param {string} [portal="unified"] - optional explicit portal override
    */
-  async login(email, password, portal = "user") {
+  async login(email, password, portal = "unified") {
     const params = new URLSearchParams();
     params.append("username", email.trim());
     params.append("password", password);
-    params.append("scope", portal);
+    if (portal === "admin" || portal === "user") {
+      params.append("scope", portal);
+    }
 
-    const endpoint = portal === "admin" ? "/api/auth/admin/login" : "/api/auth/user/login";
+    const endpoint =
+      portal === "admin"
+        ? "/api/auth/admin/login"
+        : portal === "user"
+        ? "/api/auth/user/login"
+        : "/api/auth/login";
     const response = await api.post(endpoint, params, {
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
@@ -123,7 +130,7 @@ export const authService = {
     return response.data;
   },
 
-  async googleLogin(credential, portal = "user") {
+  async googleLogin(credential, portal = "unified") {
     const response = await api.post("/api/auth/google", {
       credential,
       portal,

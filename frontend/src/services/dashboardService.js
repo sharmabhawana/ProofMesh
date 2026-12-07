@@ -287,22 +287,8 @@ export const dashboardService = {
   },
 
   // ==========================================================
-  // Universal Data Provenance Analyzer & UCI Benchmark
+  // Universal Data Provenance Analyzer
   // ==========================================================
-  async getUciMetadata() {
-    const response = await api.get("/api/analyzer/uci-metadata");
-    return response.data;
-  },
-
-  async importUciBenchmark(targetFile = "hour.csv") {
-    const response = await api.post(
-      "/api/analyzer/import-uci-benchmark",
-      { target_file: targetFile },
-      { timeout: 60000 }
-    );
-    return response.data;
-  },
-
   async analyzerUploadFile(file, meta = {}) {
     const formData = new FormData();
     formData.append("file", file);
@@ -373,11 +359,36 @@ export const dashboardService = {
     return response.data;
   },
 
+  async reuploadDatasetFile(datasetId, file) {
+    const formData = new FormData();
+    formData.append("file", file);
+    const response = await api.post(`/api/analyzer/datasets/${datasetId}/reupload`, formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+      timeout: 60000,
+    });
+    return response.data;
+  },
+
+  async deleteAnalyzedDataset(datasetId) {
+    const response = await api.delete(`/api/analyzer/datasets/${datasetId}`);
+    return response.data;
+  },
+
+  async deleteUpload(uploadId) {
+    const response = await api.delete(`/api/uploads/${uploadId}`);
+    return response.data;
+  },
+
   // ==========================================================
-  // Optional Reproducible ML Provenance Experiment
+  // Optional Reproducible ML Provenance Experiment (Generic Tabular CSV)
   // ==========================================================
-  async trainBikeModel(payload = {}) {
-    const response = await api.post("/api/ml/train-bike-model", payload, {
+  async inspectMlDatasetSchema(datasetId) {
+    const response = await api.get(`/api/ml/datasets/${datasetId}/schema`);
+    return response.data;
+  },
+
+  async trainMlModel(payload = {}) {
+    const response = await api.post("/api/ml/train-model", payload, {
       timeout: 90000,
     });
     return response.data;
@@ -388,7 +399,7 @@ export const dashboardService = {
     return response.data;
   },
 
-  async predictBikeDemand(runId, features) {
+  async predictMlModel(runId, features) {
     const response = await api.post("/api/ml/predict", {
       run_id: runId,
       features,

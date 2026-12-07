@@ -172,13 +172,15 @@ pytest tests/test_universal_source_traceability.py tests/test_dataset_origin_tra
 pytest tests/test_gemini_thinking_config.py tests/test_health_endpoint.py tests/test_network_error_ledger_protection.py -v
 
 # End-to-end API, PostgreSQL + Auth RBAC, datasets engine, and 8-demo verification
+pytest tests/test_final_provenance_framework.py -v
 pytest tests/test_full_integration.py -v
 python tests/test_complete_validation.py
 python tests/test_postgres_and_auth_suite.py
 python tests/test_datasets_engine.py
 python scripts/verify_phase13_demonstrations.py
 
-# Frontend production bundle check
+# Frontend lint & production bundle check
+npm --prefix frontend run lint
 npm --prefix frontend run build
 ```
 
@@ -187,11 +189,12 @@ npm --prefix frontend run build
 ## 6. Deployment Guide (Render + Vercel + Managed DBs)
 
 1. **PostgreSQL (Render / Supabase):** Provision a managed PostgreSQL database and copy the connection URI into `DATABASE_URL`.
-2. **Neo4j AuraDB:** Create a free AuraDB instance and configure `NEO4J_URI` (`neo4j+s://...`), `NEO4J_USER`, `NEO4J_PASSWORD`, and `NEO4J_DATABASE=neo4j`.
-3. **Backend on Render:** Deploy root directory using `Dockerfile` (or Build: `pip install -r requirements.txt`, Start: `uvicorn main:app --host 0.0.0.0 --port $PORT`). Set `ENVIRONMENT=production`, `DATABASE_URL`, `JWT_SECRET_KEY` (32+ chars), `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite`, `NEO4J_*`, `CORS_ORIGINS`, `CORS_ORIGIN_REGEX`, and `FRONTEND_URL`. Verify `/health` returns `200 OK`.
-4. **Frontend on Vercel:** Set Root Directory to `frontend` (`frontend/vercel.json` handles SPA rewrites), Framework Preset `Vite`, Build Command `npm run build`, Output Directory `dist`, and environment variable `VITE_API_BASE_URL=<your-render-backend-url>`.
+2. **Neo4j AuraDB:** Create an AuraDB instance and configure `NEO4J_URI` (`neo4j+s://...`), `NEO4J_USER`, `NEO4J_PASSWORD`, and `NEO4J_DATABASE=neo4j`.
+3. **Google OAuth 2.0 & Owner Admin Security:** Configure an OAuth 2.0 Web Client ID in Google Cloud Console (adding `https://proofmesh-frontend.onrender.com` and `http://localhost:5173` to Authorized JavaScript origins), set `GOOGLE_OAUTH_CLIENT_ID` on the backend (`VITE_GOOGLE_CLIENT_ID` optional on frontend), and set `ADMIN_EMAIL=<owner-email>` so only the verified project owner accesses Admin endpoints.
+4. **Backend on Render:** Deploy root directory using `Dockerfile` (or Build: `pip install -r requirements.txt`, Start: `uvicorn main:app --host 0.0.0.0 --port $PORT`). Set `ENVIRONMENT=production`, `DATABASE_URL`, `JWT_SECRET_KEY` (32+ chars), `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite`, `NEO4J_*`, `ADMIN_EMAIL`, `PROOFMESH_STORAGE_DIR`, `CORS_ORIGINS`, `CORS_ORIGIN_REGEX`, and `FRONTEND_URL`. Verify `/health` returns `200 OK`.
+5. **Frontend on Render / Vercel:** Set Root Directory to `frontend`, Build Command `npm install && npm run build`, Output Directory `dist`, and environment variable `VITE_API_BASE_URL=<your-render-backend-url>`.
 
-> **Persistence Note:** On ephemeral container filesystems, user accounts, workflows, report metadata, and upload audit summaries persist in PostgreSQL and graph records persist in Neo4j AuraDB. For durable binary upload storage across container restarts, attach a Render Persistent Disk mounted at `/app/uploads_storage`.
+> **Persistence & Recovery Note:** User accounts, dataset metadata, SHA-256 hashes, workflows, ML runs, and reports persist in PostgreSQL and Neo4j AuraDB. For durable binary file storage across container restarts, mount a Render Persistent Disk and set `PROOFMESH_STORAGE_DIR=/var/data/proofmesh` (or mount at `/app/uploads_storage`). When running on an ephemeral container disk, ProofMesh explicitly flags missing files (`file_available: false`, HTTP `409 Conflict`) and lets users re-upload and verify matching SHA-256 digests cleanly without silent fallback.
 
 ---
 

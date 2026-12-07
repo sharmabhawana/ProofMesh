@@ -20,7 +20,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel
 
-from auth.models import Upload, Report
+from auth.models import Upload, Report, get_storage_root, resolve_storage_path
 from auth.db_session import get_db_session
 from auth.security import get_current_user
 from source_traceability import (
@@ -32,7 +32,7 @@ from source_traceability import (
 
 router = APIRouter(prefix="/api/uploads", tags=["Uploads"])
 
-UPLOAD_STORAGE_DIR = Path("uploads_storage")
+UPLOAD_STORAGE_DIR = get_storage_root()
 UPLOAD_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 
 REPORTS_DIR = Path("generated_reports")
@@ -692,9 +692,16 @@ def verify_upload_integrity(
         if upload.user_id != current_user["id"] and current_user["role"] != "admin":
             raise HTTPException(status_code=403, detail="Access denied.")
 
-        storage_ref = Path(upload.storage_reference)
-        if not storage_ref.exists():
-            raise HTTPException(status_code=404, detail="Original storage file missing.")
+        storage_ref = resolve_storage_path(upload.storage_reference)
+        if not storage_ref or not storage_ref.exists():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Original uploaded file '{upload.original_filename}' is no longer available on server "
+                    "storage (for example after an ephemeral container restart). Please delete this stale record "
+                    "or upload the file again."
+                ),
+            )
 
         with open(storage_ref, "rb") as f:
             current_bytes = f.read()
@@ -719,4 +726,34 @@ def verify_upload_integrity(
                 "but does not verify the pre-upload historical chain unless external cryptographic signatures were provided."
             ),
         }
+
+
+@router.delete("/{upload_id}")
+def delete_upload_record(
+    upload_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Safely delete an uploaded log record and its local storage artifacts."""
+    with get_db_session() as session:
+        upload = session.query(Upload).filter(Upload.upload_id == upload_id).first()
+        if not upload:
+            raise HTTPException(status_code=404, detail="Upload not found.")
+        if upload.user_id != current_user["id"] and current_user["role"] != "admin":
+            raise HTTPException(status_code=403, detail="Access denied.")
+
+        allowed_root = UPLOAD_STORAGE_DIR.resolve()
+        for candidate in [
+            resolve_storage_path(upload.storage_reference),
+            UPLOAD_STORAGE_DIR / f"{upload_id}_events.json",
+        ]:
+            if candidate and candidate.exists() and candidate.is_file():
+                try:
+                    if str(candidate.resolve()).startswith(str(allowed_root)):
+                        candidate.unlink(missing_ok=True)
+                except Exception:
+                    pass
+
+        session.delete(upload)
+
+    return {"deleted": True, "upload_id": upload_id}
 

@@ -2,16 +2,15 @@
 ProofMesh — Universal Data Provenance Analyzer & Cryptographic Integrity Engine
 
 Implements:
-- Fixed UCI Bike Sharing Dataset (ID: 275, DOI: 10.24432/C5W894) live import
-- Three input methods:
-  A. Upload downloaded file (CSV, JSON, JSONL, TXT, ZIP up to 25 MB)
-  B. Enter online dataset URL (SSRF-safe retrieval & parsing)
-  C. Upload file + original source URL (cryptographic byte comparison)
+- User-controlled dataset ingestion across three input methods:
+  A. Upload local file (CSV, JSON, JSONL, TXT, ZIP up to 25 MB)
+  B. Fetch online dataset URL (SSRF-safe retrieval & parsing)
+  C. Upload local file + original source URL (cryptographic byte comparison)
 - Exact integrity status taxonomy:
   HASH_MATCH, HASH_MISMATCH, SOURCE_UNAVAILABLE, SOURCE_NOT_PROVIDED,
   SOURCE_UNVERIFIED, ANALYSIS_FAILED
 - Separation between Declared Metadata vs Independently Retrieved Evidence
-- Reproducible tampering demonstration on an isolated modified copy of hour.csv
+- Reproducible tampering demonstration on an isolated modified dataset copy
 - Neo4j lifecycle registration:
   Source -> Dataset -> DatasetFile -> SHA256Hash -> VerificationEvent
 """
@@ -26,6 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
+from auth.models import get_storage_root, resolve_storage_path
 from security_utils import (
     MAX_DOWNLOAD_BYTES,
     SecurityValidationError,
@@ -34,7 +34,7 @@ from security_utils import (
     validate_public_url,
 )
 
-ANALYZER_STORAGE_DIR = Path("uploads_storage") / "analyzer_datasets"
+ANALYZER_STORAGE_DIR = get_storage_root() / "analyzer_datasets"
 ANALYZER_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 
 ALLOWED_DATASET_EXTENSIONS = {".csv", ".json", ".jsonl", ".txt", ".zip"}
@@ -44,24 +44,6 @@ CRYPTOGRAPHIC_SCOPE_NOTE = (
     "reference snapshot, not cryptographic publisher identity unless accompanied by a "
     "trusted digital signature."
 )
-
-UCI_BIKE_SHARING_METADATA = {
-    "dataset_name": "Bike Sharing Dataset",
-    "repository": "UCI Machine Learning Repository",
-    "official_page_url": "https://archive.ics.uci.edu/dataset/275/bike-sharing-dataset",
-    "archive_download_url": "https://archive.ics.uci.edu/static/public/275/bike+sharing+dataset.zip",
-    "doi": "10.24432/C5W894",
-    "contributor": "Hadi Fanaee-T",
-    "license": "Creative Commons Attribution 4.0 International (CC BY 4.0)",
-    "citation": (
-        "Fanaee-T, H. (2013). Bike Sharing Dataset [Dataset]. "
-        "UCI Machine Learning Repository. https://doi.org/10.24432/C5W894"
-    ),
-    "primary_file": "hour.csv",
-    "comparison_file": "day.csv",
-    "source_type": "UCI_REPOSITORY",
-    "source_platform": "UCI Machine Learning Repository",
-}
 
 
 class IntegrityStatus:
@@ -155,33 +137,33 @@ def detect_source_platform(url: Optional[str]) -> Tuple[str, str]:
     if not url:
         return "LOCAL_UPLOAD", "Local Upload"
     u = url.lower()
-    if "archive.ics.uci.edu" in u:
-        return "UCI_REPOSITORY", "UCI Machine Learning Repository"
     if "github.com" in u or "raw.githubusercontent.com" in u:
         return "GITHUB", "GitHub"
     if "huggingface.co" in u:
         return "HUGGINGFACE", "Hugging Face"
     if "kaggle.com" in u:
         return "KAGGLE", "Kaggle"
+    if "archive.ics.uci.edu" in u or "zenodo.org" in u or "dataverse" in u:
+        return "ACADEMIC_REPOSITORY", "Open Research Repository"
     return "ONLINE_URL", "Public Web Resource"
 
 
-def _resolve_uci_zip_target(zip_bytes: bytes, target_file: str = "hour.csv") -> Tuple[bytes, str, Optional[str]]:
-    """Safely extract target CSV and optional Readme.txt from a ZIP archive."""
+def _resolve_zip_target(zip_bytes: bytes, target_file: Optional[str] = None) -> Tuple[bytes, str, Optional[str]]:
+    """Safely extract target dataset file (or first CSV/supported file) and optional README from a ZIP archive."""
     entries = safe_extract_zip_entries(zip_bytes, allowed_extensions={".csv", ".json", ".jsonl", ".txt"})
     if not entries:
         raise ValueError("ZIP archive contains no supported dataset files (CSV, JSON, JSONL, TXT).")
 
     readme_text = None
     for name, data in entries.items():
-        if Path(name).name.lower() == "readme.txt":
+        if Path(name).name.lower().startswith("readme"):
             readme_text = data.decode("utf-8", errors="replace")[:4000]
             break
 
-    # Exact match by basename first
-    for name, data in entries.items():
-        if Path(name).name.lower() == target_file.lower():
-            return data, Path(name).name, readme_text
+    if target_file:
+        for name, data in entries.items():
+            if Path(name).name.lower() == target_file.lower():
+                return data, Path(name).name, readme_text
 
     # Fallback: first CSV, or first supported entry
     for name, data in entries.items():
@@ -192,21 +174,6 @@ def _resolve_uci_zip_target(zip_bytes: bytes, target_file: str = "hour.csv") -> 
     return entries[first_name], Path(first_name).name, readme_text
 
 
-def _extract_uci_declared_fields(readme_text: Optional[str], url: Optional[str]) -> Dict[str, Any]:
-    """Extract attribution metadata when the official UCI Bike Sharing source is referenced."""
-    is_uci = bool(url and "archive.ics.uci.edu" in url.lower() and "275" in url.lower())
-    if is_uci or (readme_text and "Bike Sharing Dataset" in readme_text):
-        return {
-            "publisher": UCI_BIKE_SHARING_METADATA["repository"],
-            "contributor": UCI_BIKE_SHARING_METADATA["contributor"],
-            "doi": UCI_BIKE_SHARING_METADATA["doi"],
-            "license": UCI_BIKE_SHARING_METADATA["license"],
-            "citation": UCI_BIKE_SHARING_METADATA["citation"],
-            "official_page_url": UCI_BIKE_SHARING_METADATA["official_page_url"],
-        }
-    return {}
-
-
 def resolve_remote_dataset_bytes(
     source_url: str,
     target_filename: Optional[str] = None,
@@ -214,7 +181,7 @@ def resolve_remote_dataset_bytes(
 ) -> Tuple[Optional[bytes], Optional[str], Dict[str, Any], Optional[str]]:
     """
     Fetch dataset bytes from a public URL using SSRF protection.
-    Handles direct CSV/JSON/JSONL/TXT responses as well as ZIP archives (e.g., UCI repository).
+    Handles direct CSV/JSON/JSONL/TXT responses as well as ZIP archives.
 
     Returns (remote_bytes, resolved_filename, observed_meta, error_message).
     """
@@ -242,8 +209,7 @@ def resolve_remote_dataset_bytes(
     if is_zip:
         observed_meta["archive_sha256"] = compute_sha256(raw_bytes)
         try:
-            target = target_filename or "hour.csv"
-            extracted_bytes, resolved_name, readme_text = _resolve_uci_zip_target(raw_bytes, target_file=target)
+            extracted_bytes, resolved_name, readme_text = _resolve_zip_target(raw_bytes, target_file=target_filename)
             observed_meta["readme_excerpt"] = readme_text
             return extracted_bytes, resolved_name, observed_meta, None
         except Exception as z_err:
@@ -316,8 +282,8 @@ def analyze_dataset_payload(
     # Handle direct ZIP file uploads in Method A/C
     readme_text = observed_remote_meta.get("readme_excerpt")
     if Path(active_filename).suffix.lower() == ".zip":
-        active_bytes, active_filename, upload_readme = _resolve_uci_zip_target(
-            active_bytes, target_file=target_file_in_archive or "hour.csv"
+        active_bytes, active_filename, upload_readme = _resolve_zip_target(
+            active_bytes, target_file=target_file_in_archive
         )
         if upload_readme and not readme_text:
             readme_text = upload_readme
@@ -334,14 +300,15 @@ def analyze_dataset_payload(
     except Exception as parse_err:
         raise ValueError(f"Dataset parsing failed ({IntegrityStatus.ANALYSIS_FAILED}): {parse_err}") from parse_err
 
-    # Persist snapshot to storage
+    # Persist snapshot to configurable storage root
+    ANALYZER_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
     safe_basename = Path(active_filename).name
     storage_file = ANALYZER_STORAGE_DIR / f"{dataset_id}_{safe_basename}"
     with open(storage_file, "wb") as f:
         f.write(active_bytes)
 
     # Determine status
-    if input_method in ("online_url", "uci_benchmark") and cleaned_url:
+    if input_method == "online_url" and cleaned_url:
         if remote_bytes is not None:
             verification_status = IntegrityStatus.HASH_MATCH
             comparison_result = IntegrityStatus.HASH_MATCH
@@ -392,22 +359,16 @@ def analyze_dataset_payload(
         )
 
     source_type, source_platform = detect_source_platform(cleaned_url)
-    uci_fields = _extract_uci_declared_fields(readme_text, cleaned_url)
-
-    final_dataset_name = dataset_name or uci_fields.get("dataset_name") or safe_basename
-    if uci_fields and not dataset_name:
-        final_dataset_name = f"{UCI_BIKE_SHARING_METADATA['dataset_name']} ({safe_basename})"
+    final_dataset_name = dataset_name or safe_basename
 
     declared_metadata = {
         "dataset_name": final_dataset_name,
-        "declared_origin": declared_origin or uci_fields.get("official_page_url"),
-        "publisher": publisher or uci_fields.get("publisher") or ("User Upload" if not cleaned_url else source_platform),
-        "contributor": uci_fields.get("contributor"),
-        "doi": doi or uci_fields.get("doi"),
-        "license": license_str or uci_fields.get("license") or "Not Specified",
-        "version": version or ("UCI Archive Snapshot" if uci_fields else "v1.0"),
+        "declared_origin": declared_origin,
+        "publisher": publisher or ("User Upload" if not cleaned_url else source_platform),
+        "doi": doi,
+        "license": license_str or "Not Specified",
+        "version": version or "v1.0",
         "user_supplied_source_url": cleaned_url,
-        "citation": uci_fields.get("citation"),
         "attribution_origin": "User / Repository Metadata (Declared)",
     }
 
@@ -489,7 +450,7 @@ def create_tampered_copy_from_dataset(
     original_dataset_name: str,
     source_url: Optional[str] = None,
     row_index: int = 0,
-    target_column: str = "cnt",
+    target_column: Optional[str] = None,
     delta: int = 500,
 ) -> Dict[str, Any]:
     """
@@ -497,8 +458,8 @@ def create_tampered_copy_from_dataset(
     compute its new SHA-256 digest, compare against the original trusted reference hash,
     and record a HASH_MISMATCH tampering demonstration.
     """
-    orig_path = Path(original_storage_path)
-    if not orig_path.exists():
+    orig_path = resolve_storage_path(original_storage_path, subdir="analyzer_datasets")
+    if not orig_path or not orig_path.exists():
         raise FileNotFoundError(f"Original dataset file not found at '{original_storage_path}'.")
 
     if Path(original_filename).suffix.lower() != ".csv":
@@ -510,9 +471,15 @@ def create_tampered_copy_from_dataset(
         if df.empty:
             raise ValueError("Dataset CSV is empty; cannot create modified row demonstration.")
         idx = max(0, min(row_index, len(df) - 1))
-        col = target_column if target_column in df.columns else df.columns[-1]
+        numeric_cols = df.select_dtypes(include="number").columns.tolist()
+        if target_column and target_column in df.columns:
+            col = target_column
+        elif numeric_cols:
+            col = str(numeric_cols[-1])
+        else:
+            col = str(df.columns[-1])
         old_val = df.at[idx, col]
-        if pd.api.types.is_numeric_dtype(df[col]):
+        if pd.api.types.is_numeric_dtype(df[col]) and pd.notna(old_val):
             new_val = int(old_val) + delta if float(old_val).is_integer() else float(old_val) + delta
         else:
             new_val = f"{old_val}_MODIFIED"
@@ -525,6 +492,7 @@ def create_tampered_copy_from_dataset(
     now_dt = datetime.now(timezone.utc)
     tamper_dataset_id = f"ds_tampered_{uuid.uuid4().hex[:10]}"
     tamper_filename = f"tampered_{original_filename}"
+    ANALYZER_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
     tamper_path = ANALYZER_STORAGE_DIR / f"{tamper_dataset_id}_{tamper_filename}"
     with open(tamper_path, "wb") as f:
         f.write(modified_bytes)
@@ -544,8 +512,8 @@ def create_tampered_copy_from_dataset(
         "source_platform": "Tamper Demonstration Copy",
         "declared_origin": f"Modified copy derived from {original_dataset_id}",
         "publisher": "Controlled Integrity Experiment",
-        "doi": UCI_BIKE_SHARING_METADATA["doi"] if "hour.csv" in original_filename.lower() else None,
-        "license": UCI_BIKE_SHARING_METADATA["license"] if "hour.csv" in original_filename.lower() else "Experimental",
+        "doi": None,
+        "license": "Experimental",
         "version": "tampered_v1",
         "retrieval_timestamp": now_dt,
         "filename": tamper_filename,

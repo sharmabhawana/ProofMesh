@@ -17,6 +17,7 @@ import {
   GitBranch,
   ExternalLink,
   GitCompare,
+  Trash2,
 } from "lucide-react";
 import dashboardService from "../services/dashboardService";
 
@@ -246,7 +247,7 @@ export default function UploadCenter({ onNavigate, onSelectUploadForGraph }) {
       const result = await dashboardService.getUploadIntegrity(uploadId);
       setIntegrityResult(result);
     } catch (err) {
-      console.error("Integrity check failed:", err);
+      setError(err?.response?.data?.detail || "Integrity verification failed.");
     }
   };
 
@@ -256,9 +257,19 @@ export default function UploadCenter({ onNavigate, onSelectUploadForGraph }) {
       const result = await dashboardService.validateDataset({ upload_id: uploadId });
       setValidationResult(result);
     } catch (err) {
-      console.error("Dataset audit failed:", err);
+      setError(err?.response?.data?.detail || "Dataset audit failed.");
     } finally {
       setValidating(false);
+    }
+  };
+
+  const handleDeleteUpload = async (uploadId) => {
+    try {
+      await dashboardService.deleteUpload(uploadId);
+      setUploads((prev) => prev.filter((item) => item.upload_id !== uploadId));
+      if (inspectUpload?.upload_id === uploadId) setInspectUpload(null);
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Failed to delete upload record.");
     }
   };
 
@@ -1162,7 +1173,15 @@ export default function UploadCenter({ onNavigate, onSelectUploadForGraph }) {
                         </span>
                       </td>
                       <td style={{ padding: "12px 16px", textAlign: "right" }}>
-                        <div style={{ display: "inline-flex", gap: "6px" }}>
+                        <div style={{ display: "inline-flex", gap: "6px", alignItems: "center" }}>
+                          {u.file_available === false && (
+                            <span
+                              className="badge"
+                              style={{ background: "rgba(245, 158, 11, 0.14)", color: "#f59e0b", border: "none", fontSize: "10.5px" }}
+                            >
+                              Missing File
+                            </span>
+                          )}
                           <button
                             type="button"
                             className="button"
@@ -1171,6 +1190,15 @@ export default function UploadCenter({ onNavigate, onSelectUploadForGraph }) {
                           >
                             <Eye size={15} style={{ marginRight: "4px" }} />
                             Inspect
+                          </button>
+                          <button
+                            type="button"
+                            className="button button-secondary"
+                            onClick={() => handleDeleteUpload(u.upload_id)}
+                            title="Delete upload record"
+                            style={{ padding: "4px 8px", fontSize: "12px", color: "#ef4444" }}
+                          >
+                            <Trash2 size={14} />
                           </button>
                         </div>
                       </td>

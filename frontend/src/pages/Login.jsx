@@ -7,7 +7,6 @@ import {
   EyeOff,
   AlertCircle,
   ArrowRight,
-  KeyRound,
 } from "lucide-react";
 import { useAuth } from "../context/useAuth";
 import GoogleSignInButton from "../components/GoogleSignInButton";
@@ -17,10 +16,8 @@ export default function Login({
   onLoginSuccess,
   onForgotPassword,
   onBackHome,
-  defaultMode = "user", // "user" | "admin"
 }) {
-  const { login, logout } = useAuth();
-  const [isAdminMode, setIsAdminMode] = useState(defaultMode === "admin");
+  const { login } = useAuth();
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -32,7 +29,7 @@ export default function Login({
     const cleanIdentifier = identifier.trim();
 
     if (!cleanIdentifier || !password) {
-      setError("Please provide your username/email and password.");
+      setError("Please provide your email/username and password.");
       return;
     }
 
@@ -40,31 +37,10 @@ export default function Login({
     setError(null);
 
     try {
-      const portal = isAdminMode ? "admin" : "user";
-      const data = await login(cleanIdentifier, password, portal);
-      const user = data.user;
-
-      // Double-guard: enforce role separation
-      if (isAdminMode && user.role !== "admin") {
-        await logout();
-        setError(
-          `Access Denied: The account "${user.username}" possesses standard "user" privileges and is not authorized to access the Admin Portal. Please use User Sign In.`
-        );
-        setLoading(false);
-        return;
-      }
-
-      if (!isAdminMode && user.role === "admin") {
-        await logout();
-        setError(
-          `Access Restricted: Administrator accounts cannot sign in through the User Portal. Please switch to the "Admin Portal" tab.`
-        );
-        setLoading(false);
-        return;
-      }
-
+      const data = await login(cleanIdentifier, password, "unified");
+      const user = data?.user;
       if (onLoginSuccess) {
-        onLoginSuccess(isAdminMode ? "admin" : "overview");
+        onLoginSuccess(user?.role === "admin" ? "admin" : "overview");
       }
     } catch (err) {
       const detail = err?.response?.data?.detail;
@@ -75,7 +51,7 @@ export default function Login({
           "Unable to reach the ProofMesh authentication server. Please check your connection and try again."
         );
       } else {
-        setError("Invalid username/email or password. Please verify your credentials.");
+        setError("Invalid email/username or password. Please verify your credentials.");
       }
     } finally {
       setLoading(false);
@@ -100,115 +76,38 @@ export default function Login({
         className="auth-card"
         style={{
           width: "100%",
-          maxWidth: "450px",
+          maxWidth: "430px",
           background: "var(--panel)",
-          border: `1px solid ${isAdminMode ? "rgba(245, 158, 11, 0.4)" : "var(--border)"}`,
+          border: "1px solid var(--border)",
           borderRadius: "16px",
           padding: "36px 32px",
           boxShadow: "var(--shadow)",
           margin: "0 auto",
-          transition: "border-color 0.25s ease",
         }}
       >
-        {/* Role Toggle Switcher */}
-        <div
-          style={{
-            display: "flex",
-            background: "var(--panel-soft)",
-            padding: "4px",
-            borderRadius: "10px",
-            border: "1px solid var(--border)",
-            marginBottom: "24px",
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => {
-              setIsAdminMode(false);
-              setError(null);
-              setPassword("");
-            }}
-            style={{
-              flex: 1,
-              padding: "8px 12px",
-              borderRadius: "7px",
-              border: "none",
-              background: !isAdminMode ? "var(--panel)" : "transparent",
-              color: !isAdminMode ? "var(--accent)" : "var(--muted)",
-              fontWeight: 650,
-              fontSize: "12px",
-              cursor: "pointer",
-              boxShadow: !isAdminMode ? "0 2px 6px rgba(0,0,0,0.1)" : "none",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: "6px",
-              transition: "all 0.15s ease",
-            }}
-          >
-            <ShieldCheck size={14} />
-            <span>User Sign In</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setIsAdminMode(true);
-              setError(null);
-            }}
-            style={{
-              flex: 1,
-              padding: "8px 12px",
-              borderRadius: "7px",
-              border: "none",
-              background: isAdminMode ? "var(--panel)" : "transparent",
-              color: isAdminMode ? "#f59e0b" : "var(--muted)",
-              fontWeight: 650,
-              fontSize: "12px",
-              cursor: "pointer",
-              boxShadow: isAdminMode ? "0 2px 6px rgba(0,0,0,0.1)" : "none",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: "6px",
-              transition: "all 0.15s ease",
-            }}
-          >
-            <KeyRound size={14} />
-            <span>Admin Portal</span>
-          </button>
-        </div>
-
-        {/* Brand & Portal Header */}
+        {/* Brand Header */}
         <div style={{ textAlign: "center", marginBottom: "24px" }}>
           <div
             style={{
-              width: 52,
-              height: 52,
+              width: 50,
+              height: 50,
               borderRadius: "14px",
-              background: isAdminMode
-                ? "linear-gradient(135deg, #f59e0b 0%, #d97706 100%)"
-                : "linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%)",
+              background: "linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%)",
               color: "#fff",
               display: "grid",
               placeItems: "center",
               margin: "0 auto 14px",
-              boxShadow: isAdminMode
-                ? "0 6px 18px rgba(245, 158, 11, 0.35)"
-                : "0 6px 18px rgba(59, 130, 246, 0.3)",
-              transition: "background 0.25s ease",
+              boxShadow: "0 6px 18px rgba(59, 130, 246, 0.3)",
             }}
           >
-            {isAdminMode ? <KeyRound size={26} /> : <ShieldCheck size={28} />}
+            <ShieldCheck size={26} />
           </div>
 
           <h2 style={{ fontSize: "21px", fontWeight: 750, color: "var(--text)", margin: 0 }}>
-            {isAdminMode ? "Administrator Access" : "Welcome to ProofMesh"}
+            Sign in to ProofMesh
           </h2>
-          <p style={{ fontSize: "12px", color: "var(--muted)", marginTop: "6px" }}>
-            {isAdminMode
-              ? "Secure administrative access to the ProofMesh platform."
-              : "Secure access to AI provenance and trust intelligence."}
+          <p style={{ fontSize: "12.5px", color: "var(--muted)", marginTop: "6px" }}>
+            Access verifiable data provenance, AI workflows, and audit reports.
           </p>
         </div>
 
@@ -246,7 +145,7 @@ export default function Login({
                 marginBottom: "6px",
               }}
             >
-              {isAdminMode ? "Admin Username or Email" : "Username or Email Address"}
+              Email Address or Username
             </label>
             <div style={{ position: "relative" }}>
               <User
@@ -261,7 +160,7 @@ export default function Login({
               />
               <input
                 type="text"
-                placeholder={isAdminMode ? "Enter your admin username or email" : "Enter your username or email"}
+                placeholder="you@example.com"
                 autoComplete="username"
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
@@ -291,7 +190,7 @@ export default function Login({
                 marginBottom: "6px",
               }}
             >
-              {isAdminMode ? "Admin Password" : "Password"}
+              Password
             </label>
             <div style={{ position: "relative" }}>
               <Lock
@@ -346,25 +245,22 @@ export default function Login({
             </div>
           </div>
 
-          {/* Forgot password — supported for both User and Admin portals */}
           {onForgotPassword && (
             <div style={{ textAlign: "right", marginTop: "-6px" }}>
               <button
                 type="button"
-                onClick={() => onForgotPassword(isAdminMode ? "admin" : "user")}
+                onClick={() => onForgotPassword("user")}
                 style={{
                   background: "none",
                   border: "none",
-                  color: isAdminMode ? "#f59e0b" : "var(--accent)",
+                  color: "var(--accent)",
                   fontSize: "12px",
                   cursor: "pointer",
                   padding: 0,
-                  opacity: 0.9,
                   fontWeight: 600,
-                  transition: "opacity 0.2s ease",
                 }}
               >
-                {isAdminMode ? "Forgot Administrator Password?" : "Forgot Password?"}
+                Forgot password?
               </button>
             </div>
           )}
@@ -381,33 +277,23 @@ export default function Login({
               padding: "12px",
               borderRadius: "9px",
               border: "none",
-              background: isAdminMode
-                ? "linear-gradient(135deg, #f59e0b 0%, #d97706 100%)"
-                : "linear-gradient(135deg, #3b82f6 0%, #2563eb 100%)",
+              background: "linear-gradient(135deg, #3b82f6 0%, #2563eb 100%)",
               color: "#fff",
               fontSize: "13px",
               fontWeight: 650,
               cursor: loading ? "not-allowed" : "pointer",
               opacity: loading ? 0.75 : 1,
-              marginTop: "4px",
-              boxShadow: isAdminMode
-                ? "0 4px 14px rgba(217, 119, 6, 0.3)"
-                : "0 4px 14px rgba(37, 99, 235, 0.25)",
+              marginTop: "2px",
+              boxShadow: "0 4px 14px rgba(37, 99, 235, 0.25)",
             }}
           >
-            <span>
-              {loading
-                ? "Authenticating..."
-                : isAdminMode
-                ? "Sign In as Administrator"
-                : "Sign In"}
-            </span>
+            <span>{loading ? "Signing in..." : "Continue with Email"}</span>
             <ArrowRight size={16} />
           </button>
         </form>
 
         <GoogleSignInButton
-          portal={isAdminMode ? "admin" : "user"}
+          portal="unified"
           onSuccess={(data) => {
             if (onLoginSuccess) {
               onLoginSuccess(data?.user?.role === "admin" ? "admin" : "overview");
@@ -421,42 +307,47 @@ export default function Login({
             <button
               type="button"
               onClick={onBackHome}
-              style={{ fontSize: "12px", color: "var(--muted)", textDecoration: "underline", cursor: "pointer" }}
+              style={{
+                background: "none",
+                border: "none",
+                fontSize: "12px",
+                color: "var(--muted)",
+                textDecoration: "underline",
+                cursor: "pointer",
+              }}
             >
-              ← Return to Public Home
+              ← Return to Home
             </button>
           </div>
         )}
 
         {/* Register link */}
-        {!isAdminMode && (
-          <div
+        <div
+          style={{
+            marginTop: "20px",
+            paddingTop: "16px",
+            borderTop: "1px solid var(--border)",
+            textAlign: "center",
+            fontSize: "13px",
+            color: "var(--muted)",
+          }}
+        >
+          New to ProofMesh?{" "}
+          <button
+            type="button"
+            onClick={onSwitchToRegister}
             style={{
-              marginTop: "20px",
-              paddingTop: "16px",
-              borderTop: "1px solid var(--border)",
-              textAlign: "center",
-              fontSize: "13px",
-              color: "var(--muted)",
+              background: "none",
+              border: "none",
+              color: "var(--accent)",
+              fontWeight: 650,
+              cursor: "pointer",
+              padding: 0,
             }}
           >
-            Don't have an account?{" "}
-            <button
-              type="button"
-              onClick={onSwitchToRegister}
-              style={{
-                background: "none",
-                border: "none",
-                color: "var(--accent)",
-                fontWeight: 650,
-                cursor: "pointer",
-                padding: 0,
-              }}
-            >
-              Create Account
-            </button>
-          </div>
-        )}
+            Create an account
+          </button>
+        </div>
       </div>
     </div>
   );

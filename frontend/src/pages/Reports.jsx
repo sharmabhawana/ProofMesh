@@ -147,7 +147,7 @@ export default function Reports() {
           <div>
             <strong style={{ fontSize: "13.5px" }}>Generate Verifiable Provenance Manifest (PDF &amp; JSON)</strong>
             <div style={{ fontSize: "12px", color: "var(--muted)" }}>
-              Includes UCI attribution, DOI, SHA-256 comparison, AI workflow evidence, trust factors, impact analysis, and limitations.
+              Includes source attribution, DOI/license (if provided), SHA-256 comparison, AI workflow evidence, trust factors, impact analysis, and limitations.
             </div>
           </div>
           <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>

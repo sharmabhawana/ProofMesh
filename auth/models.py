@@ -11,6 +11,9 @@ Defines database schemas for:
 
 from datetime import datetime, timezone
 import json
+import os
+from pathlib import Path
+from typing import Optional
 from sqlalchemy import (
     Column,
     Integer,
@@ -26,6 +29,25 @@ from sqlalchemy import (
 from sqlalchemy.orm import declarative_base, relationship
 
 Base = declarative_base()
+
+
+def get_storage_root() -> Path:
+    """Resolve configurable persistent storage directory for uploaded artifacts."""
+    return Path(os.getenv("PROOFMESH_STORAGE_DIR", "uploads_storage"))
+
+
+def resolve_storage_path(raw_path: Optional[str], subdir: Optional[str] = None) -> Optional[Path]:
+    """Locate a stored file across original relative path or configured storage root."""
+    if not raw_path:
+        return None
+    candidate = Path(raw_path)
+    if candidate.exists():
+        return candidate
+    root = get_storage_root()
+    alt = (root / subdir / candidate.name) if subdir else (root / candidate.name)
+    if alt.exists():
+        return alt
+    return candidate
 
 
 def _safe_json_loads(raw_val, default=None):
@@ -232,6 +254,7 @@ class Upload(Base):
             except Exception:
                 val_summary = self.validation_summary
 
+        resolved = resolve_storage_path(self.storage_reference)
         return {
             "id": self.id,
             "upload_id": self.upload_id,
@@ -239,6 +262,7 @@ class Upload(Base):
             "original_filename": self.original_filename,
             "file_type": self.file_type,
             "storage_reference": self.storage_reference,
+            "file_available": bool(resolved and resolved.exists()),
             "processing_status": self.processing_status,
             "total_agents": self.total_agents,
             "total_workflows": self.total_workflows,
@@ -355,6 +379,7 @@ class DatasetRecord(Base):
     owner = relationship("User", back_populates="dataset_records")
 
     def to_dict(self):
+        resolved = resolve_storage_path(self.storage_path, subdir="analyzer_datasets")
         return {
             "id": self.id,
             "dataset_id": self.dataset_id,
@@ -386,6 +411,7 @@ class DatasetRecord(Base):
             "declared_metadata": _safe_json_loads(self.declared_metadata_json, {}),
             "observed_evidence": _safe_json_loads(self.observed_evidence_json, {}),
             "storage_path": self.storage_path,
+            "file_available": bool(resolved and resolved.exists()),
             "parent_dataset_id": self.parent_dataset_id,
             "neo4j_registered": bool(self.neo4j_registered),
             "created_at": str(self.created_at) if self.created_at else "",
@@ -462,6 +488,7 @@ class MLTrainingRun(Base):
     owner = relationship("User", back_populates="ml_training_runs")
 
     def to_dict(self):
+        resolved_artifact = resolve_storage_path(self.artifact_path, subdir="ml_models")
         return {
             "id": self.id,
             "run_id": self.run_id,
@@ -484,6 +511,7 @@ class MLTrainingRun(Base):
             "test_rows": self.test_rows,
             "sample_predictions": _safe_json_loads(self.sample_predictions_json, []),
             "artifact_path": self.artifact_path,
+            "artifact_available": bool(resolved_artifact and resolved_artifact.exists()),
             "trained_at": str(self.trained_at) if self.trained_at else "",
         }
 

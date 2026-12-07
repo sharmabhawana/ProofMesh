@@ -19,14 +19,14 @@ from pydantic import BaseModel, Field
 
 from auth.security import get_current_user
 from auth.db_session import get_db_session
-from auth.models import Upload
+from auth.models import Upload, get_storage_root, resolve_storage_path
 from datasets_engine.generator import SyntheticProvenanceGenerator
 from datasets_engine.validator import DatasetValidator
 from datasets_engine.benchmarks import run_benchmark_scale
 
 router = APIRouter(prefix="/api/datasets", tags=["Datasets"])
 
-UPLOAD_DIR = Path("uploads_storage")
+UPLOAD_DIR = get_storage_root()
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -157,9 +157,12 @@ def validate_dataset_endpoint(
             if upload.user_id != current_user["id"] and current_user["role"] != "admin":
                 raise HTTPException(status_code=403, detail="Access denied to this dataset.")
 
-            file_path = Path(upload.storage_reference)
-            if not file_path.exists():
-                raise HTTPException(status_code=404, detail="Underlying dataset file missing.")
+            file_path = resolve_storage_path(upload.storage_reference)
+            if not file_path or not file_path.exists():
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Underlying dataset file is no longer available on server storage. Please re-upload or regenerate it.",
+                )
 
             with open(file_path, "r", encoding="utf-8") as f:
                 payload = json.load(f)

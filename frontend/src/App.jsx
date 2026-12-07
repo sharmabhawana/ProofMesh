@@ -93,9 +93,8 @@ function MainDashboard() {
 
   const [protectedNotice, setProtectedNotice] = useState(() => {
     const h = parseHashRoute();
-    return PRIVATE_PAGES.includes(h)
-      ? `Sign in required to access the protected "${h}" workspace.`
-      : null;
+    if (!PRIVATE_PAGES.includes(h) || h === "admin") return null;
+    return `Sign in required to access your ProofMesh workspace.`;
   });
 
   const [authRecoveryMode, setAuthRecoveryMode] = useState(() => {
@@ -138,8 +137,8 @@ function MainDashboard() {
           setUnauthRoute(h);
           setProtectedNotice(null);
         } else if (PRIVATE_PAGES.includes(h)) {
-          setIntendedPage(h);
-          setProtectedNotice(`Please sign in to access the protected "${h}" workspace.`);
+          setIntendedPage(h === "admin" ? "overview" : h);
+          setProtectedNotice("Please sign in to access your ProofMesh workspace.");
           setUnauthRoute("login");
         }
       }

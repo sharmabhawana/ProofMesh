@@ -565,9 +565,11 @@ export default function Register({ onSwitchToLogin, onBackHome, onLoginSuccess }
             </form>
 
             <GoogleSignInButton
-              portal="user"
-              onSuccess={() => {
-                if (onLoginSuccess) onLoginSuccess("overview");
+              portal="unified"
+              onSuccess={(data) => {
+                if (onLoginSuccess) {
+                  onLoginSuccess(data?.user?.role === "admin" ? "admin" : "overview");
+                }
               }}
               onError={(msg) => setError(msg)}
             />
@@ -595,7 +597,7 @@ export default function Register({ onSwitchToLogin, onBackHome, onLoginSuccess }
                 color: "var(--muted)",
               }}
             >
-              Already registered?{" "}
+              Already have an account?{" "}
               <button
                 type="button"
                 onClick={onSwitchToLogin}
@@ -608,7 +610,7 @@ export default function Register({ onSwitchToLogin, onBackHome, onLoginSuccess }
                   padding: 0,
                 }}
               >
-                Sign In
+                Sign in
               </button>
             </div>
           </>
