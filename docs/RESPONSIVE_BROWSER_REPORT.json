@@ -1,0 +1,309 @@
+{
+  "viewports_tested": [
+    {
+      "width": 320,
+      "height": 640,
+      "scrollWidth": 320,
+      "innerWidth": 320,
+      "ok": true
+    },
+    {
+      "width": 375,
+      "height": 812,
+      "scrollWidth": 375,
+      "innerWidth": 375,
+      "ok": true
+    },
+    {
+      "width": 390,
+      "height": 844,
+      "scrollWidth": 390,
+      "innerWidth": 390,
+      "ok": true
+    },
+    {
+      "width": 430,
+      "height": 932,
+      "scrollWidth": 430,
+      "innerWidth": 430,
+      "ok": true
+    },
+    {
+      "width": 768,
+      "height": 1024,
+      "scrollWidth": 768,
+      "innerWidth": 768,
+      "ok": true
+    },
+    {
+      "width": 1024,
+      "height": 768,
+      "scrollWidth": 1024,
+      "innerWidth": 1024,
+      "ok": true
+    },
+    {
+      "width": 1280,
+      "height": 800,
+      "scrollWidth": 1280,
+      "innerWidth": 1280,
+      "ok": true
+    },
+    {
+      "width": 1366,
+      "height": 768,
+      "scrollWidth": 1366,
+      "innerWidth": 1366,
+      "ok": true
+    },
+    {
+      "width": 1440,
+      "height": 900,
+      "scrollWidth": 1440,
+      "innerWidth": 1440,
+      "ok": true
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "scrollWidth": 1920,
+      "innerWidth": 1920,
+      "ok": true
+    }
+  ],
+  "public_pages_checked": [
+    {
+      "page": "features",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "features",
+      "viewport": "1440x900",
+      "ok": true
+    },
+    {
+      "page": "how-it-works",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "how-it-works",
+      "viewport": "1440x900",
+      "ok": true
+    },
+    {
+      "page": "docs",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "docs",
+      "viewport": "1440x900",
+      "ok": true
+    },
+    {
+      "page": "about",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "about",
+      "viewport": "1440x900",
+      "ok": true
+    },
+    {
+      "page": "login",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "login",
+      "viewport": "1440x900",
+      "ok": true
+    },
+    {
+      "page": "register",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "register",
+      "viewport": "1440x900",
+      "ok": true
+    }
+  ],
+  "private_pages_checked": [
+    {
+      "page": "overview",
+      "viewport": "320x640",
+      "ok": true
+    },
+    {
+      "page": "overview",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "overview",
+      "viewport": "1440x900",
+      "ok": true
+    },
+    {
+      "page": "analyzer",
+      "viewport": "320x640",
+      "ok": true
+    },
+    {
+      "page": "analyzer",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "analyzer",
+      "viewport": "1440x900",
+      "ok": true
+    },
+    {
+      "page": "create-workflow",
+      "viewport": "320x640",
+      "ok": true
+    },
+    {
+      "page": "create-workflow",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "create-workflow",
+      "viewport": "1440x900",
+      "ok": true
+    },
+    {
+      "page": "datasets",
+      "viewport": "320x640",
+      "ok": true
+    },
+    {
+      "page": "datasets",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "datasets",
+      "viewport": "1440x900",
+      "ok": true
+    },
+    {
+      "page": "integrity",
+      "viewport": "320x640",
+      "ok": true
+    },
+    {
+      "page": "integrity",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "integrity",
+      "viewport": "1440x900",
+      "ok": true
+    },
+    {
+      "page": "trust",
+      "viewport": "320x640",
+      "ok": true
+    },
+    {
+      "page": "trust",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "trust",
+      "viewport": "1440x900",
+      "ok": true
+    },
+    {
+      "page": "impact",
+      "viewport": "320x640",
+      "ok": true
+    },
+    {
+      "page": "impact",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "impact",
+      "viewport": "1440x900",
+      "ok": true
+    },
+    {
+      "page": "reports",
+      "viewport": "320x640",
+      "ok": true
+    },
+    {
+      "page": "reports",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "reports",
+      "viewport": "1440x900",
+      "ok": true
+    },
+    {
+      "page": "history",
+      "viewport": "320x640",
+      "ok": true
+    },
+    {
+      "page": "history",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "history",
+      "viewport": "1440x900",
+      "ok": true
+    },
+    {
+      "page": "admin",
+      "viewport": "320x640",
+      "ok": true
+    },
+    {
+      "page": "admin",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "admin",
+      "viewport": "1440x900",
+      "ok": true
+    }
+  ],
+  "console_errors": [
+    "Failed to load resource: net::ERR_CONNECTION_REFUSED",
+    "Failed to load resource: net::ERR_CONNECTION_REFUSED",
+    "Failed to load resource: net::ERR_CONNECTION_REFUSED",
+    "Failed to load workflow history: AxiosError: Network Error\n    at y.onerror (http://127.0.0.1:4173/assets/index-CIK_i2RS.js:5:20773)\n    at Ci.request (http://127.0.0.1:4173/assets/index-CIK_i2RS.js:14:2578)\n    at async Object.getWorkflows (http://127.0.0.1:4173/assets/index-CIK_i2RS.js:18:17447)",
+    "Failed to load resource: net::ERR_CONNECTION_REFUSED",
+    "Failed to load resource: net::ERR_CONNECTION_REFUSED",
+    "Failed to load resource: net::ERR_CONNECTION_REFUSED"
+  ],
+  "page_errors": [],
+  "overflow_failures": [],
+  "auth_checks": {
+    "public_hero_loaded": true,
+    "mobile_drawer_320": true,
+    "mobile_drawer_375": true,
+    "mobile_drawer_390": true,
+    "mobile_drawer_430": true,
+    "private_route_redirected_to_login": true,
+    "authenticated_sidebar_visible": true
+  },
+  "browser": "msedge 158.0.4370.61"
+}

@@ -344,3 +344,84 @@ def test_trust_distinction_flags():
     assert res["evidence_distinctions"]["content_hash_matched"] is True
     assert res["evidence_distinctions"]["source_independently_observed"] is True
     assert res["confidence_index"] >= 80
+
+
+# ------------------------------------------------------------------
+# 5. Public Overview, Google OAuth & Owner-Only ADMIN_EMAIL RBAC
+# ------------------------------------------------------------------
+def test_public_overview_and_oauth_config_no_secrets():
+    r_pub = client.get("/api/public/overview")
+    assert r_pub.status_code == 200
+    body = r_pub.json()
+    assert body["project"] == "ProofMesh"
+    assert "Establish Trust" in body["tagline"]
+    assert body["benchmark_dataset"]["doi"] == "10.24432/C5W894"
+    # Never leak users or passwords
+    assert "users" not in body
+    assert "password" not in json.dumps(body).lower()
+
+    r_oauth = client.get("/api/auth/oauth/config")
+    assert r_oauth.status_code == 200
+    assert "google_enabled" in r_oauth.json()
+
+
+def test_google_oauth_verification_and_owner_admin_email(monkeypatch):
+    monkeypatch.setenv("TESTING", "true")
+    monkeypatch.setenv("GOOGLE_OAUTH_CLIENT_ID", "test-client-id.apps.googleusercontent.com")
+    monkeypatch.setenv("ADMIN_EMAIL", "owner_admin_test@proofmesh.local")
+
+    # 1. Standard user cannot access admin overview
+    user_headers = _get_auth_headers()
+    r_user_admin = client.get("/api/auth/admin/overview", headers=user_headers)
+    assert r_user_admin.status_code == 403
+
+    # 2. Existing non-owner 'admin' user is blocked when ADMIN_EMAIL is explicitly configured
+    from auth.auth_database import find_user_by_username
+    default_admin = find_user_by_username("admin")
+    if default_admin:
+        non_owner_token = create_access_token(default_admin["id"], role="admin")
+        r_blocked = client.get(
+            "/api/auth/admin/overview",
+            headers={"Authorization": f"Bearer {non_owner_token}"},
+        )
+        assert r_blocked.status_code == 403
+
+    # 3. Real Google ID token verification flow (mocking Google's public key verifier)
+    from google.oauth2 import id_token as google_id_token
+
+    monkeypatch.setattr(
+        google_id_token,
+        "verify_oauth2_token",
+        lambda token, req, aud: {
+            "iss": "https://accounts.google.com",
+            "aud": aud,
+            "email": "owner_admin_test@proofmesh.local",
+            "email_verified": True,
+            "name": "Project Owner",
+            "sub": "google-sub-owner-123",
+        },
+    )
+
+    r_google = client.post(
+        "/api/auth/google",
+        json={"credential": "mock.verified.google.id.token.string", "portal": "admin"},
+    )
+    assert r_google.status_code == 200, r_google.text
+    owner_data = r_google.json()
+    assert owner_data["user"]["role"] == "admin"
+    assert owner_data["user"]["email"] == "owner_admin_test@proofmesh.local"
+
+    # 4. Authorized owner can access Admin Overview & real DB telemetry
+    owner_headers = {"Authorization": f"Bearer {owner_data['access_token']}"}
+    r_ov = client.get("/api/auth/admin/overview", headers=owner_headers)
+    assert r_ov.status_code == 200, r_ov.text
+    ov = r_ov.json()
+    assert ov["users"]["total"] >= 1
+    assert "system_health" in ov
+    assert "audit_logs" in ov
+
+    # 5. Logout revokes owner token cleanly
+    r_out = client.post("/api/auth/logout", headers=owner_headers)
+    assert r_out.status_code == 200
+    assert client.get("/api/auth/admin/overview", headers=owner_headers).status_code == 401
+

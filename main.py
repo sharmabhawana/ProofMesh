@@ -284,6 +284,59 @@ def health_check():
     }
 
 
+@app.get("/api/public/overview")
+def public_overview():
+    """
+    Non-sensitive public showcase metadata for unauthenticated visitors.
+    Never exposes user records, private workflows, uploads, or credentials.
+    """
+    from universal_analyzer import UCI_BIKE_SHARING_METADATA
+
+    chain_valid = False
+    chain_records = 0
+    try:
+        if CHAIN_FILE.exists():
+            import json
+            with CHAIN_FILE.open("r", encoding="utf-8") as cf:
+                cdata = json.load(cf)
+                chain_records = int(cdata.get("record_count", len(cdata.get("records", []))))
+            chain_valid = bool(verify_saved_chain())
+    except Exception:
+        chain_valid = False
+
+    local_nodes, local_edges = build_graph_from_provenance_log()
+
+    return {
+        "project": "ProofMesh",
+        "title": "Cryptographically Verifiable Provenance and Trust Framework for Autonomous AI Agents",
+        "tagline": "Establish Trust. Verify Provenance. Understand Every AI Decision.",
+        "capabilities": [
+            "Universal Data Provenance Analyzer (File, Online URL, and File vs URL SHA-256 Comparison)",
+            "Dataset-Aware Autonomous AI Workflows via Google Gemini & LangChain Controlled Pandas Tools",
+            "Cryptographic SHA-256 Event Hash Chains & Tamper Detection",
+            "Neo4j Causal Provenance Graphs & NetworkX/BFS Impact Analysis",
+            "Evidence-Based Dataset Trust Assessment & ReportLab PDF/JSON Provenance Manifests",
+        ],
+        "benchmark_dataset": {
+            "name": UCI_BIKE_SHARING_METADATA["dataset_name"],
+            "repository": UCI_BIKE_SHARING_METADATA["repository"],
+            "doi": UCI_BIKE_SHARING_METADATA["doi"],
+            "license": UCI_BIKE_SHARING_METADATA["license"],
+            "official_url": UCI_BIKE_SHARING_METADATA["official_page_url"],
+            "primary_file": UCI_BIKE_SHARING_METADATA["primary_file"],
+        },
+        "sample_telemetry": {
+            "integrity_chain_verified": chain_valid,
+            "integrity_chain_records": chain_records,
+            "sample_graph_nodes": len(local_nodes),
+            "sample_graph_relationships": len(local_edges),
+        },
+        "oauth": {
+            "google_enabled": bool(os.getenv("GOOGLE_OAUTH_CLIENT_ID") or os.getenv("GOOGLE_CLIENT_ID")),
+        },
+    }
+
+
 # ============================================================
 # 9. WORKFLOW GRAPH API
 # ============================================================

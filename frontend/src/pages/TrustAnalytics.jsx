@@ -142,13 +142,7 @@ export default function TrustAnalytics({
       </div>
 
       {/* Top Row: Gauge + Formula Breakdown */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))",
-          gap: "24px",
-        }}
-      >
+      <div className="responsive-grid-auto">
         {/* Gauge card */}
         <article
           className="panel"

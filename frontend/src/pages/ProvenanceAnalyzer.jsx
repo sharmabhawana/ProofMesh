@@ -315,7 +315,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
         </div>
       )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "minmax(340px, 1fr) minmax(380px, 1.3fr)", gap: "20px", alignItems: "start" }}>
+      <div className="responsive-split-2">
         {/* Left: Three Ingestion Methods */}
         <div className="panel" style={{ padding: "20px" }}>
           <div style={{ display: "flex", gap: "6px", marginBottom: "16px", flexWrap: "wrap" }}>
@@ -518,7 +518,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                 </span>
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", fontSize: "12px" }}>
+              <div className="responsive-equal-2" style={{ fontSize: "12px" }}>
                 <div style={{ padding: "10px", background: "var(--panel-soft)", borderRadius: "8px" }}>
                   <div style={{ color: "var(--muted)", fontSize: "11px" }}>Filename &amp; Dimensions</div>
                   <div style={{ fontWeight: 650, marginTop: "2px" }}>
@@ -542,7 +542,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
               </div>
 
               {/* Declared vs Observed Separation */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", fontSize: "12px" }}>
+              <div className="responsive-equal-2" style={{ fontSize: "12px" }}>
                 <div style={{ padding: "10px", border: "1px solid var(--border)", borderRadius: "8px" }}>
                   <div style={{ fontWeight: 700, fontSize: "11.5px", marginBottom: "6px", color: "var(--muted)" }}>
                     DECLARED METADATA

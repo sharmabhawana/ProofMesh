@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { Suspense, lazy, useState, useEffect, useCallback } from "react";
 import { Lock } from "lucide-react";
 import { ThemeProvider } from "./context/ThemeContext";
 import { useTheme } from "./context/useTheme";
@@ -6,40 +6,96 @@ import { AuthProvider } from "./context/AuthContext";
 import { useAuth } from "./context/useAuth";
 import Sidebar from "./components/Sidebar";
 import Topbar from "./components/Topbar";
+import PublicSite from "./pages/PublicSite";
 import Login from "./pages/Login";
 import Register from "./pages/Register";
 import ForgotPassword from "./pages/ForgotPassword";
 import ResetPassword from "./pages/ResetPassword";
-import Overview from "./pages/Overview";
-import WorkflowExplorer from "./pages/WorkflowExplorer";
-import IntegrityCenter from "./pages/IntegrityCenter";
-import TrustAnalytics from "./pages/TrustAnalytics";
-import ImpactAnalysis from "./pages/ImpactAnalysis";
-import DataSources from "./pages/DataSources";
-import SystemHealth from "./pages/SystemHealth";
-import Settings from "./pages/Settings";
-import AdminDashboard from "./pages/AdminDashboard";
-import CreateWorkflow from "./pages/CreateWorkflow";
-import WorkflowHistory from "./pages/WorkflowHistory";
-import UploadCenter from "./pages/UploadCenter";
-import Reports from "./pages/Reports";
-import AgentDataExplorer from "./pages/AgentDataExplorer";
-import ProvenanceAnalyzer from "./pages/ProvenanceAnalyzer";
-import DatasetExplorer from "./pages/DatasetExplorer";
 import LoadingState from "./components/LoadingState";
 import dashboardService from "./services/dashboardService";
 import "./App.css";
+
+// Lazy-loaded private application pages for fast public landing & smaller initial bundle
+const Overview = lazy(() => import("./pages/Overview"));
+const WorkflowExplorer = lazy(() => import("./pages/WorkflowExplorer"));
+const IntegrityCenter = lazy(() => import("./pages/IntegrityCenter"));
+const TrustAnalytics = lazy(() => import("./pages/TrustAnalytics"));
+const ImpactAnalysis = lazy(() => import("./pages/ImpactAnalysis"));
+const DataSources = lazy(() => import("./pages/DataSources"));
+const SystemHealth = lazy(() => import("./pages/SystemHealth"));
+const Settings = lazy(() => import("./pages/Settings"));
+const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
+const CreateWorkflow = lazy(() => import("./pages/CreateWorkflow"));
+const WorkflowHistory = lazy(() => import("./pages/WorkflowHistory"));
+const UploadCenter = lazy(() => import("./pages/UploadCenter"));
+const Reports = lazy(() => import("./pages/Reports"));
+const AgentDataExplorer = lazy(() => import("./pages/AgentDataExplorer"));
+const ProvenanceAnalyzer = lazy(() => import("./pages/ProvenanceAnalyzer"));
+const DatasetExplorer = lazy(() => import("./pages/DatasetExplorer"));
+
+const PUBLIC_PAGES = [
+  "home",
+  "features",
+  "how-it-works",
+  "architecture",
+  "docs",
+  "demo",
+  "about",
+  "contact",
+  "privacy",
+  "terms",
+];
+
+const PRIVATE_PAGES = [
+  "overview",
+  "analyzer",
+  "datasets",
+  "workflow",
+  "integrity",
+  "trust",
+  "impact",
+  "sources",
+  "health",
+  "settings",
+  "admin",
+  "create-workflow",
+  "history",
+  "upload",
+  "reports",
+  "agent-explorer",
+];
+
+const AUTH_PAGES = ["login", "register", "forgot-password", "reset-password"];
+
+function parseHashRoute() {
+  return window.location.hash.replace("#/", "").replace("#", "").split("?")[0].trim();
+}
 
 function MainDashboard() {
   const { theme } = useTheme();
   const { isAuthenticated, isLoading: authLoading, user } = useAuth();
 
-  // Authentication view switcher (when unauthenticated)
-  const [authView, setAuthView] = useState(() => {
-    // If the URL contains ?token=... land directly on the reset-password view
+  // Public or auth screen view when unauthenticated
+  const [unauthRoute, setUnauthRoute] = useState(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get("token")) return "reset-password";
-    return "login"; // "login" | "register" | "forgot-password" | "reset-password"
+    const h = parseHashRoute();
+    if (AUTH_PAGES.includes(h)) return h;
+    if (PUBLIC_PAGES.includes(h)) return h;
+    if (PRIVATE_PAGES.includes(h)) return "login";
+    return "home";
+  });
+
+  const [intendedPage, setIntendedPage] = useState(() => {
+    const h = parseHashRoute();
+    return PRIVATE_PAGES.includes(h) ? h : "overview";
+  });
+
+  const [protectedNotice, setProtectedNotice] = useState(() => {
+    const h = parseHashRoute();
+    return PRIVATE_PAGES.includes(h)
+      ? `Sign in required to access the protected "${h}" workspace.`
+      : null;
   });
 
   const [authRecoveryMode, setAuthRecoveryMode] = useState(() => {
@@ -47,35 +103,16 @@ function MainDashboard() {
     return params.get("mode") === "admin" ? "admin" : "user";
   });
 
-  // Active page state with hash support
+  // Active private workspace page state with hash support
   const [activePage, setActivePage] = useState(() => {
-    const hash = window.location.hash.replace("#/", "").replace("#", "");
-    const validPages = [
-      "overview",
-      "analyzer",
-      "datasets",
-      "workflow",
-      "integrity",
-      "trust",
-      "impact",
-      "sources",
-      "health",
-      "settings",
-      "admin",
-      "create-workflow",
-      "history",
-      "upload",
-      "reports",
-      "agent-explorer",
-    ];
-    return validPages.includes(hash) ? hash : "overview";
+    const h = parseHashRoute();
+    return PRIVATE_PAGES.includes(h) ? h : "overview";
   });
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [impactPreset, setImpactPreset] = useState(null);
   const [workflowDatasetId, setWorkflowDatasetId] = useState(null);
 
-  // Core backend data states
   const [dashboardData, setDashboardData] = useState({
     trust: null,
     integrity: null,
@@ -89,20 +126,47 @@ function MainDashboard() {
   const [backendConnected, setBackendConnected] = useState(false);
   const [lastSynced, setLastSynced] = useState(null);
 
-  // Listen for hash changes
+  // Sync browser hash navigation (supports direct URL entry cleanly)
   useEffect(() => {
     const handleHashChange = () => {
-      const hash = window.location.hash.replace("#/", "").replace("#", "");
-      if (hash) setActivePage(hash);
+      const h = parseHashRoute();
+      if (!h) return;
+      if (isAuthenticated) {
+        if (PRIVATE_PAGES.includes(h)) setActivePage(h);
+      } else {
+        if (PUBLIC_PAGES.includes(h) || AUTH_PAGES.includes(h)) {
+          setUnauthRoute(h);
+          setProtectedNotice(null);
+        } else if (PRIVATE_PAGES.includes(h)) {
+          setIntendedPage(h);
+          setProtectedNotice(`Please sign in to access the protected "${h}" workspace.`);
+          setUnauthRoute("login");
+        }
+      }
     };
     window.addEventListener("hashchange", handleHashChange);
     return () => window.removeEventListener("hashchange", handleHashChange);
-  }, []);
+  }, [isAuthenticated]);
 
   const handleNavigate = (pageId) => {
     setActivePage(pageId);
     window.location.hash = `#/${pageId}`;
     setSidebarOpen(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleNavigatePublic = (pageId) => {
+    setProtectedNotice(null);
+    setUnauthRoute(pageId);
+    window.location.hash = `#/${pageId}`;
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleOpenAuth = (authScreen = "login", targetPrivatePage = "overview") => {
+    setIntendedPage(targetPrivatePage || "overview");
+    setProtectedNotice(null);
+    setUnauthRoute(authScreen);
+    window.location.hash = `#/${authScreen}`;
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -116,7 +180,6 @@ function MainDashboard() {
     handleNavigate("create-workflow");
   };
 
-  // Fetch all backend telemetry payload
   const loadDashboardPayload = useCallback(async () => {
     const failed = [];
     const updated = {};
@@ -147,7 +210,6 @@ function MainDashboard() {
       failed.push("System health");
     }
 
-    // Attempt default impact analysis
     try {
       const impactRes = await dashboardService.getImpactAnalysis({
         node_type: "DataSource",
@@ -203,7 +265,6 @@ function MainDashboard() {
     };
   }, [isAuthenticated, loadDashboardPayload]);
 
-  // Loading initial authentication state
   if (authLoading) {
     return (
       <div
@@ -221,48 +282,60 @@ function MainDashboard() {
     );
   }
 
-  // If unauthenticated, show professional Login or Register view
+  // Public SaaS website & authentication screens when unauthenticated
   if (!isAuthenticated) {
+    if (PUBLIC_PAGES.includes(unauthRoute)) {
+      return (
+        <PublicSite
+          page={unauthRoute}
+          onNavigatePublic={handleNavigatePublic}
+          onOpenAuth={handleOpenAuth}
+          protectedNotice={protectedNotice}
+        />
+      );
+    }
+
     return (
-      <div
-        className="app-shell auth-shell"
-        data-theme={theme}
-        style={{
-          minHeight: "100vh",
-          width: "100%",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          background: "var(--bg)",
-        }}
-      >
-        {authView === "login" ? (
+      <div className="app-shell auth-shell" data-theme={theme}>
+        {unauthRoute === "login" ? (
           <Login
             defaultMode={authRecoveryMode}
-            onSwitchToRegister={() => setAuthView("register")}
-            onLoginSuccess={(target) => handleNavigate(target || "overview")}
+            onSwitchToRegister={() => handleNavigatePublic("register")}
+            onBackHome={() => handleNavigatePublic("home")}
+            onLoginSuccess={(target) => {
+              const dest =
+                target === "admin"
+                  ? "admin"
+                  : PRIVATE_PAGES.includes(intendedPage)
+                  ? intendedPage
+                  : target || "overview";
+              handleNavigate(dest);
+            }}
             onForgotPassword={(mode) => {
               setAuthRecoveryMode(mode || "user");
-              setAuthView("forgot-password");
+              handleNavigatePublic("forgot-password");
             }}
           />
-        ) : authView === "register" ? (
-          <Register onSwitchToLogin={() => setAuthView("login")} />
-        ) : authView === "forgot-password" ? (
+        ) : unauthRoute === "register" ? (
+          <Register
+            onSwitchToLogin={() => handleNavigatePublic("login")}
+            onBackHome={() => handleNavigatePublic("home")}
+            onLoginSuccess={() => handleNavigate(intendedPage || "overview")}
+          />
+        ) : unauthRoute === "forgot-password" ? (
           <ForgotPassword
             mode={authRecoveryMode}
             onBackToLogin={(mode) => {
               if (mode) setAuthRecoveryMode(mode);
-              setAuthView("login");
+              handleNavigatePublic("login");
             }}
           />
         ) : (
-          /* reset-password — token and mode are read from URL or state */
           <ResetPassword
             defaultMode={authRecoveryMode}
             onBackToLogin={(mode) => {
               if (mode) setAuthRecoveryMode(mode);
-              setAuthView("login");
+              handleNavigatePublic("login");
             }}
           />
         )}
@@ -270,7 +343,7 @@ function MainDashboard() {
     );
   }
 
-  // Render Page Content based on activePage
+  // Protected authenticated workspace renderer
   const renderActivePage = () => {
     switch (activePage) {
       case "overview":
@@ -387,7 +460,7 @@ function MainDashboard() {
                 Administrator Privileges Required (HTTP 403)
               </h2>
               <p style={{ color: "var(--muted)", maxWidth: 460, margin: "8px auto 20px", fontSize: "13px" }}>
-                Your account ({user?.username || "Guest"}) possesses standard operator privileges and is not authorized to access the Admin Console.
+                Your account ({user?.username || "Guest"}) possesses standard operator privileges and is not authorized to access the Owner Admin Console.
               </p>
               <button
                 type="button"
@@ -436,7 +509,6 @@ function MainDashboard() {
 
   return (
     <div className="app-shell" data-theme={theme}>
-      {/* Sidebar Navigation */}
       <Sidebar
         activePage={activePage}
         onNavigate={handleNavigate}
@@ -445,7 +517,6 @@ function MainDashboard() {
         backendConnected={backendConnected}
       />
 
-      {/* Main Content Area */}
       <main className="main-area">
         <Topbar
           activePage={activePage}
@@ -456,10 +527,11 @@ function MainDashboard() {
           lastSynced={lastSynced}
         />
 
-        <div className="page-content" style={{ padding: "28px 32px 48px" }}>
-          {renderActivePage()}
+        <div className="page-content">
+          <Suspense fallback={<LoadingState message="Loading ProofMesh workspace module..." />}>
+            {renderActivePage()}
+          </Suspense>
 
-          {/* Footer */}
           <footer
             className="app-footer"
             style={{

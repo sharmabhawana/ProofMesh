@@ -285,11 +285,37 @@ def get_current_user(token: str = Depends(oauth2_scheme)):
     return dict(user)
 
 
+def get_configured_admin_emails() -> set[str]:
+    """
+    Resolve explicitly authorized owner admin email(s) from ADMIN_EMAIL env var.
+    Returns an empty set when ADMIN_EMAIL is unset.
+    """
+    raw = os.getenv("ADMIN_EMAIL", "").strip()
+    if not raw:
+        return set()
+    return {item.strip().lower() for item in raw.split(",") if item.strip()}
+
+
+def is_owner_admin(user: dict) -> bool:
+    """
+    Enforce owner-only administrative authorization.
+    - User must be active and possess role == 'admin'.
+    - When ADMIN_EMAIL is configured in the server environment, the user's
+      email MUST strictly match one of the configured owner addresses.
+    """
+    if not user or user.get("role") != "admin" or not user.get("is_active", True):
+        return False
+    configured = get_configured_admin_emails()
+    if configured:
+        return (user.get("email") or "").strip().lower() in configured
+    return True
+
+
 def require_admin(current_user=Depends(get_current_user)):
-    """FastAPI dependency: require admin role."""
-    if current_user["role"] != "admin":
+    """FastAPI dependency: require verified owner administrator role."""
+    if not is_owner_admin(current_user):
         raise HTTPException(
             status_code=403,
-            detail="Administrator access required.",
+            detail="Administrator access required: owner authorization missing.",
         )
     return current_user

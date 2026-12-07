@@ -82,6 +82,16 @@ export const dashboardService = {
     return response.data;
   },
 
+  async getAdminOverview() {
+    const response = await api.get("/api/auth/admin/overview");
+    return response.data;
+  },
+
+  async getPublicOverview() {
+    const response = await api.get("/api/public/overview");
+    return response.data;
+  },
+
   /**
    * Toggle user active state
    */

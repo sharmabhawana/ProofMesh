@@ -114,7 +114,7 @@ export default function DatasetExplorer({ onNavigate, onImpactWithDataset, onRun
 
       {error && <div className="error-banner">{error}</div>}
 
-      <div style={{ display: "grid", gridTemplateColumns: "minmax(260px, 0.9fr) minmax(400px, 1.5fr)", gap: "20px", alignItems: "start" }}>
+      <div className="responsive-split-2">
         {/* Left List */}
         <div className="panel" style={{ padding: "16px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "12px" }}>

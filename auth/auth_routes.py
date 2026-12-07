@@ -11,7 +11,9 @@ Provides endpoints for:
 """
 
 import hashlib
+import os
 import re
+import secrets
 from datetime import datetime, timezone, timedelta
 
 import jwt
@@ -30,6 +32,18 @@ from auth.auth_database import (
     create_password_reset_token,
     verify_password_reset_token,
     consume_password_reset_token,
+    record_admin_audit_log,
+    list_admin_audit_logs,
+)
+from auth.db_session import check_db_connection, get_db_session
+from auth.models import (
+    DatasetRecord,
+    MLTrainingRun,
+    Report,
+    Upload,
+    User,
+    VerificationEventRecord,
+    Workflow,
 )
 
 from auth.security import (
@@ -38,6 +52,8 @@ from auth.security import (
     create_access_token,
     get_current_user,
     require_admin,
+    is_owner_admin,
+    get_configured_admin_emails,
     validate_password_strength,
     login_rate_limiter,
     register_rate_limiter,
@@ -209,14 +225,27 @@ def login_user(
             detail="Your account has been disabled. Contact an administrator."
         )
 
-    # Role-aware portal verification: reject misrouted logins
+    # Role-aware portal verification: reject misrouted logins and enforce ADMIN_EMAIL
     requested_scopes = form_data.scopes or []
     if "admin" in requested_scopes:
-        if user["role"] != "admin":
+        if not is_owner_admin(dict(user)):
+            record_admin_audit_log(
+                action="ADMIN_LOGIN_DENIED",
+                actor_user_id=user["id"],
+                actor_email=user["email"],
+                ip_address=client_ip,
+                details={"reason": "Non-owner or non-admin account attempted Admin Portal login"},
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Access Denied: Account '{user['username']}' possesses standard user privileges and is not authorized to sign in through the Admin Portal. Please use User Sign In.",
+                detail=f"Access Denied: Account '{user['username']}' is not authorized as an Owner Administrator for the Admin Portal. Please use User Sign In.",
             )
+        record_admin_audit_log(
+            action="ADMIN_LOGIN_SUCCESS",
+            actor_user_id=user["id"],
+            actor_email=user["email"],
+            ip_address=client_ip,
+        )
     elif "user" in requested_scopes:
         if user["role"] == "admin":
             raise HTTPException(
@@ -331,10 +360,247 @@ def admin_update_user(
             detail="User not found."
         )
 
+    record_admin_audit_log(
+        action="USER_STATUS_CHANGED",
+        actor_user_id=admin["id"],
+        actor_email=admin["email"],
+        target_user_id=user_id,
+        details={"is_active": data.is_active},
+    )
+
     return {
         "message": "User account status updated.",
         "user_id": user_id,
         "is_active": data.is_active
+    }
+
+
+class GoogleAuthRequest(BaseModel):
+    credential: str = Field(min_length=20)
+    portal: str = Field(default="user", pattern="^(user|admin)$")
+
+
+def _resolve_google_client_id() -> str:
+    return (
+        os.getenv("GOOGLE_OAUTH_CLIENT_ID")
+        or os.getenv("GOOGLE_CLIENT_ID")
+        or ""
+    ).strip()
+
+
+@router.get("/oauth/config")
+def get_oauth_configuration():
+    """
+    Public read-only OAuth availability configuration.
+    Exposes only public client ID (never client secrets or admin emails).
+    """
+    client_id = _resolve_google_client_id()
+    return {
+        "google_enabled": bool(client_id),
+        "google_client_id": client_id or None,
+        "admin_email_configured": bool(get_configured_admin_emails()),
+    }
+
+
+@router.post("/google")
+def google_oauth_login(data: GoogleAuthRequest, request: Request):
+    """
+    Real Google OAuth 2.0 ID-token authentication endpoint.
+    Cryptographically verifies Google JWT signature, issuer, expiration,
+    audience against GOOGLE_OAUTH_CLIENT_ID, and verified email status.
+    """
+    client_ip = get_client_ip(request)
+    if not login_rate_limiter.is_allowed(client_ip):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many authentication attempts. Please try again later.",
+        )
+
+    client_id = _resolve_google_client_id()
+    if not client_id:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google OAuth is not configured on the server. Set GOOGLE_OAUTH_CLIENT_ID.",
+        )
+
+    try:
+        from google.oauth2 import id_token as google_id_token
+        from google.auth.transport import requests as google_requests
+
+        idinfo = google_id_token.verify_oauth2_token(
+            data.credential,
+            google_requests.Request(),
+            client_id,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Invalid Google OAuth credential: {exc}",
+        )
+
+    if idinfo.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
+        raise HTTPException(status_code=401, detail="Invalid Google token issuer.")
+
+    if not idinfo.get("email_verified"):
+        raise HTTPException(status_code=403, detail="Google account email must be verified.")
+
+    email = (idinfo.get("email") or "").strip().lower()
+    if not email:
+        raise HTTPException(status_code=400, detail="Google token did not include an email address.")
+
+    full_name = (idinfo.get("name") or email.split("@")[0]).strip()[:100]
+    owner_emails = get_configured_admin_emails()
+    is_configured_owner = bool(owner_emails and email in owner_emails)
+
+    user = find_user_by_email(email)
+    if not user:
+        local_part = re.sub(r"[^a-zA-Z0-9_.-]", "_", email.split("@")[0])[:32] or "user"
+        candidate = local_part
+        if len(candidate) < 3:
+            candidate = f"{candidate}_pm"
+        if find_user_by_username(candidate):
+            candidate = f"{candidate[:36]}_{secrets.token_hex(4)}"
+
+        # Unguessable placeholder ensures password grant cannot log into OAuth-created accounts
+        oauth_placeholder_hash = f"oauth:google:{secrets.token_hex(32)}"
+        assigned_role = "admin" if is_configured_owner else "user"
+        create_user(
+            username=candidate,
+            email=email,
+            password_hash=oauth_placeholder_hash,
+            role=assigned_role,
+            full_name=full_name,
+        )
+        user = find_user_by_email(email)
+
+    if not user or not user.get("is_active"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account has been disabled. Contact an administrator.",
+        )
+
+    # Portal & role scoping
+    user_dict = dict(user)
+    if data.portal == "admin":
+        if not is_owner_admin(user_dict):
+            record_admin_audit_log(
+                action="ADMIN_OAUTH_DENIED",
+                actor_user_id=user_dict["id"],
+                actor_email=email,
+                ip_address=client_ip,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: This Google account is not authorized as an Owner Administrator.",
+            )
+    elif user_dict["role"] == "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator accounts must sign in through the Admin Portal tab.",
+        )
+
+    token = create_access_token(user_dict["id"], role=user_dict["role"])
+    record_admin_audit_log(
+        action="OAUTH_GOOGLE_LOGIN",
+        actor_user_id=user_dict["id"],
+        actor_email=email,
+        ip_address=client_ip,
+        details={"portal": data.portal, "role": user_dict["role"]},
+    )
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": public_user(user_dict),
+    }
+
+
+@router.get("/admin/overview")
+def admin_system_overview(admin=Depends(require_admin)):
+    """
+    Owner-only Administrator Dashboard telemetry:
+    Returns real database metrics across users, workflows, datasets, verification events,
+    ML runs, reports, system/Neo4j connectivity, recent sanitized errors, and audit logs.
+    """
+    with get_db_session() as session:
+        total_users = session.query(User).count()
+        active_users = session.query(User).filter(User.is_active == True).count()
+        admin_users = session.query(User).filter(User.role == "admin").count()
+
+        total_workflows = session.query(Workflow).count()
+        completed_workflows = session.query(Workflow).filter(Workflow.status == "completed").count()
+        failed_workflows = session.query(Workflow).filter(Workflow.status == "failed").count()
+        running_workflows = session.query(Workflow).filter(Workflow.status == "running").count()
+
+        total_datasets = session.query(DatasetRecord).count()
+        compromised_datasets = session.query(DatasetRecord).filter(DatasetRecord.is_integrity_compromised == True).count()
+        verified_datasets = session.query(DatasetRecord).filter(DatasetRecord.verification_status == "HASH_MATCH").count()
+        total_uploads = session.query(Upload).count()
+        total_verifications = session.query(VerificationEventRecord).count()
+        total_ml_runs = session.query(MLTrainingRun).count()
+        total_reports = session.query(Report).count()
+
+        failed_wf_rows = (
+            session.query(Workflow)
+            .filter(Workflow.status == "failed")
+            .order_by(Workflow.created_at.desc())
+            .limit(10)
+            .all()
+        )
+        recent_errors = [
+            {
+                "source": "workflow",
+                "id": w.workflow_id,
+                "name": w.workflow_name,
+                "error": (w.error_message or "Execution failed")[:220],
+                "timestamp": str(w.created_at) if w.created_at else "",
+            }
+            for w in failed_wf_rows
+        ]
+
+    from main import _check_neo4j_health
+
+    db_health = check_db_connection()
+    neo4j_health = _check_neo4j_health()
+    audit_logs = list_admin_audit_logs(limit=25)
+
+    record_admin_audit_log(
+        action="ADMIN_OVERVIEW_VIEWED",
+        actor_user_id=admin["id"],
+        actor_email=admin["email"],
+    )
+
+    return {
+        "users": {
+            "total": total_users,
+            "active": active_users,
+            "disabled": max(0, total_users - active_users),
+            "admins": admin_users,
+        },
+        "workflows": {
+            "total": total_workflows,
+            "completed": completed_workflows,
+            "failed": failed_workflows,
+            "running": running_workflows,
+        },
+        "datasets": {
+            "total": total_datasets,
+            "verified_hash_match": verified_datasets,
+            "compromised": compromised_datasets,
+            "uploads": total_uploads,
+            "verification_events": total_verifications,
+            "ml_runs": total_ml_runs,
+            "reports": total_reports,
+        },
+        "system_health": {
+            "environment": os.getenv("ENVIRONMENT", "development"),
+            "database": db_health,
+            "neo4j": neo4j_health,
+            "gemini_configured": bool(os.getenv("GEMINI_API_KEY")),
+            "google_oauth_configured": bool(_resolve_google_client_id()),
+            "admin_email_configured": bool(get_configured_admin_emails()),
+        },
+        "recent_errors": recent_errors,
+        "audit_logs": audit_logs,
     }
 
 
@@ -465,8 +731,8 @@ def admin_forgot_password(data: ForgotPasswordRequest, request: Request):
     email = data.email.strip().lower()
     user = find_user_by_email(email)
 
-    # Server-side role enforcement: MUST be an active administrator
-    if user and user.get("is_active") and user.get("role") == "admin":
+    # Server-side role enforcement: MUST be an active owner administrator
+    if user and is_owner_admin(dict(user)):
         raw_token = create_password_reset_token(user["id"], role_scope="admin", expires_minutes=15)
         send_password_reset_email(
             to_email=email,

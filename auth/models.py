@@ -521,3 +521,34 @@ class ImpactAnalysisRecord(Base):
             "summary": self.summary,
             "created_at": str(self.created_at) if self.created_at else "",
         }
+
+
+class AdminAuditLog(Base):
+    __tablename__ = "admin_audit_logs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    log_id = Column(String(64), nullable=False, unique=True, index=True)
+    actor_user_id = Column(Integer, nullable=True, index=True)
+    actor_email = Column(String(254), nullable=True)
+    action = Column(String(80), nullable=False, index=True)
+    target_user_id = Column(Integer, nullable=True)
+    ip_address = Column(String(64), nullable=True)
+    details_json = Column(Text, nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "log_id": self.log_id,
+            "actor_user_id": self.actor_user_id,
+            "actor_email": self.actor_email,
+            "action": self.action,
+            "target_user_id": self.target_user_id,
+            "ip_address": self.ip_address,
+            "details": _safe_json_loads(self.details_json, {}),
+            "created_at": str(self.created_at) if self.created_at else "",
+        }

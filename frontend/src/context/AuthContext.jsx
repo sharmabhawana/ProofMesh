@@ -73,6 +73,13 @@ export function AuthProvider({ children }) {
     return data;
   };
 
+  const googleLogin = async (credential, portal = "user") => {
+    const data = await authService.googleLogin(credential, portal);
+    setToken(data.access_token);
+    setUser(data.user);
+    return data;
+  };
+
   const register = async (username, email, password, fullName = null) => {
     return await authService.register(username, email, password, fullName);
   };
@@ -92,6 +99,7 @@ export function AuthProvider({ children }) {
     isAuthenticated: !!token && !!user,
     isLoading: loading,
     login,
+    googleLogin,
     register,
     logout,
     refreshUser: checkAuth,

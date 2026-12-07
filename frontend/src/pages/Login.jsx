@@ -10,11 +10,13 @@ import {
   KeyRound,
 } from "lucide-react";
 import { useAuth } from "../context/useAuth";
+import GoogleSignInButton from "../components/GoogleSignInButton";
 
 export default function Login({
   onSwitchToRegister,
   onLoginSuccess,
   onForgotPassword,
+  onBackHome,
   defaultMode = "user", // "user" | "admin"
 }) {
   const { login, logout } = useAuth();
@@ -403,6 +405,28 @@ export default function Login({
             <ArrowRight size={16} />
           </button>
         </form>
+
+        <GoogleSignInButton
+          portal={isAdminMode ? "admin" : "user"}
+          onSuccess={(data) => {
+            if (onLoginSuccess) {
+              onLoginSuccess(data?.user?.role === "admin" ? "admin" : "overview");
+            }
+          }}
+          onError={(msg) => setError(msg)}
+        />
+
+        {onBackHome && (
+          <div style={{ textAlign: "center", marginTop: "14px" }}>
+            <button
+              type="button"
+              onClick={onBackHome}
+              style={{ fontSize: "12px", color: "var(--muted)", textDecoration: "underline", cursor: "pointer" }}
+            >
+              ← Return to Public Home
+            </button>
+          </div>
+        )}
 
         {/* Register link */}
         {!isAdminMode && (

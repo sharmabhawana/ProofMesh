@@ -15,6 +15,7 @@ import LoadingState from "../components/LoadingState";
 export default function AdminDashboard() {
   const { user } = useAuth();
   const [users, setUsers] = useState([]);
+  const [overview, setOverview] = useState(null);
   const [loading, setLoading] = useState(() => user?.role === "admin");
   const [error, setError] = useState(null);
   const [actionSuccess, setActionSuccess] = useState(null);
@@ -26,8 +27,12 @@ export default function AdminDashboard() {
     setLoading(true);
     setError(null);
     try {
-      const data = await dashboardService.getAdminUsers();
-      setUsers(data.users || []);
+      const [usersData, ovData] = await Promise.all([
+        dashboardService.getAdminUsers(),
+        dashboardService.getAdminOverview(),
+      ]);
+      setUsers(usersData.users || []);
+      setOverview(ovData);
       setLastUpdated(new Date());
     } catch (err) {
       const detail =
@@ -42,11 +47,14 @@ export default function AdminDashboard() {
   useEffect(() => {
     if (user?.role !== "admin") return;
     let active = true;
-    dashboardService
-      .getAdminUsers()
-      .then((data) => {
+    Promise.all([
+      dashboardService.getAdminUsers(),
+      dashboardService.getAdminOverview(),
+    ])
+      .then(([usersData, ovData]) => {
         if (!active) return;
-        setUsers(data.users || []);
+        setUsers(usersData.users || []);
+        setOverview(ovData);
         setLastUpdated(new Date());
         setError(null);
       })
@@ -570,6 +578,70 @@ export default function AdminDashboard() {
           </table>
         </div>
       </div>
+
+      {/* Owner System Telemetry: Workflows, Datasets, Infrastructure & Audit Logs */}
+      {overview && (
+        <>
+          <div className="responsive-grid-auto" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "14px" }}>
+            <div className="panel" style={{ padding: "16px" }}>
+              <div style={{ fontSize: "11px", color: "var(--muted)", fontWeight: 700 }}>WORKFLOW TELEMETRY</div>
+              <div style={{ fontSize: "22px", fontWeight: 750, marginTop: "4px" }}>{overview.workflows?.total ?? 0}</div>
+              <div style={{ fontSize: "12px", color: "var(--muted)", marginTop: "4px" }}>
+                Completed: {overview.workflows?.completed ?? 0} · Failed: {overview.workflows?.failed ?? 0} · Running: {overview.workflows?.running ?? 0}
+              </div>
+            </div>
+            <div className="panel" style={{ padding: "16px" }}>
+              <div style={{ fontSize: "11px", color: "var(--muted)", fontWeight: 700 }}>DATASETS &amp; VERIFICATION</div>
+              <div style={{ fontSize: "22px", fontWeight: 750, marginTop: "4px" }}>{overview.datasets?.total ?? 0}</div>
+              <div style={{ fontSize: "12px", color: "var(--muted)", marginTop: "4px" }}>
+                Verified: {overview.datasets?.verified_hash_match ?? 0} · Compromised: {overview.datasets?.compromised ?? 0} · Events: {overview.datasets?.verification_events ?? 0}
+              </div>
+            </div>
+            <div className="panel" style={{ padding: "16px" }}>
+              <div style={{ fontSize: "11px", color: "var(--muted)", fontWeight: 700 }}>SYSTEM INTEGRATIONS</div>
+              <div style={{ fontSize: "12px", marginTop: "6px", lineHeight: 1.7 }}>
+                <div>PostgreSQL: <strong>{overview.system_health?.database?.status}</strong> ({overview.system_health?.database?.dialect})</div>
+                <div>Neo4j Aura: <strong>{overview.system_health?.neo4j?.status}</strong></div>
+                <div>Gemini: <strong>{overview.system_health?.gemini_configured ? "Configured" : "Not Set"}</strong> · OAuth: <strong>{overview.system_health?.google_oauth_configured ? "Enabled" : "Not Configured"}</strong></div>
+              </div>
+            </div>
+          </div>
+
+          <div className="responsive-split-2" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}>
+            <div className="panel" style={{ padding: "16px" }}>
+              <h3 style={{ margin: "0 0 10px", fontSize: "14px" }}>Recent Application Errors ({overview.recent_errors?.length || 0})</h3>
+              {overview.recent_errors?.length ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "12px" }}>
+                  {overview.recent_errors.map((errItem) => (
+                    <div key={errItem.id} style={{ padding: "8px 10px", borderRadius: "6px", background: "rgba(239, 68, 68, 0.08)", border: "1px solid rgba(239, 68, 68, 0.25)" }}>
+                      <div style={{ fontWeight: 650 }}>{errItem.name} ({errItem.id})</div>
+                      <div style={{ color: "var(--muted)", marginTop: "2px", wordBreak: "break-word" }}>{errItem.error}</div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p style={{ margin: 0, fontSize: "12px", color: "var(--muted)" }}>No recent failed workflows recorded.</p>
+              )}
+            </div>
+
+            <div className="panel" style={{ padding: "16px" }}>
+              <h3 style={{ margin: "0 0 10px", fontSize: "14px" }}>Administrative Activity Logs ({overview.audit_logs?.length || 0})</h3>
+              {overview.audit_logs?.length ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "11.5px", maxHeight: "260px", overflowY: "auto" }}>
+                  {overview.audit_logs.map((al) => (
+                    <div key={al.log_id} style={{ padding: "8px 10px", borderRadius: "6px", background: "var(--panel-soft)", border: "1px solid var(--border)" }}>
+                      <strong>{al.action}</strong> · <span>{al.actor_email || `User #${al.actor_user_id}`}</span>
+                      <div style={{ color: "var(--muted)", fontSize: "10.5px" }}>{al.created_at}</div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p style={{ margin: 0, fontSize: "12px", color: "var(--muted)" }}>No administrative audit events logged yet.</p>
+              )}
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

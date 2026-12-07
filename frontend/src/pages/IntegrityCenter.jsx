@@ -136,13 +136,7 @@ export default function IntegrityCenter({
       )}
 
       {/* Main Verification Status Card */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
-          gap: "24px",
-        }}
-      >
+      <div className="responsive-grid-auto">
         {/* Verification Status Hero */}
         <article
           className="panel"
@@ -351,7 +345,7 @@ export default function IntegrityCenter({
             {tamperResult.message || tamperResult.error}
           </p>
           {tamperResult.expected_record_hash && (
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px", fontSize: "11px", fontFamily: "monospace" }}>
+            <div className="responsive-equal-2" style={{ fontSize: "11px", fontFamily: "monospace" }}>
               <div style={{ padding: "10px", background: "var(--panel-soft)", borderRadius: "8px" }}>
                 <div style={{ color: "var(--muted)", marginBottom: "4px" }}>Expected Original Hash (Seq #{tamperResult.tampered_sequence}):</div>
                 <div style={{ color: "#10b981", wordBreak: "break-all" }}>{tamperResult.expected_record_hash}</div>

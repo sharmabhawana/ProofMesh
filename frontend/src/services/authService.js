@@ -118,6 +118,26 @@ export const authService = {
     return response.data;
   },
 
+  async getOAuthConfig() {
+    const response = await api.get("/api/auth/oauth/config");
+    return response.data;
+  },
+
+  async googleLogin(credential, portal = "user") {
+    const response = await api.post("/api/auth/google", {
+      credential,
+      portal,
+    });
+    const { access_token, user } = response.data;
+    if (access_token) {
+      localStorage.setItem("proofmesh_token", access_token);
+      if (user) {
+        localStorage.setItem("proofmesh_user", JSON.stringify(user));
+      }
+    }
+    return response.data;
+  },
+
   /**
    * Request an administrator password-reset link (verified admin account only).
    * @param {string} email

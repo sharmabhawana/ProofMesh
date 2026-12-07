@@ -6,13 +6,14 @@ Preserves existing method signatures and data contracts.
 """
 
 import hashlib
+import json
 import secrets
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 
-from auth.models import Base, User, RevokedToken, PasswordResetToken
+from auth.models import AdminAuditLog, Base, User, RevokedToken, PasswordResetToken
 from auth.db_session import (
     engine,
     get_db_session,
@@ -330,5 +331,43 @@ def consume_password_reset_token(
         user.password_hash = new_password_hash
         token_record.used_at = now
         return True
+
+
+def record_admin_audit_log(
+    action: str,
+    actor_user_id: Optional[int] = None,
+    actor_email: Optional[str] = None,
+    target_user_id: Optional[int] = None,
+    ip_address: Optional[str] = None,
+    details: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Safely record an administrative or security audit event."""
+    try:
+        log_id = f"alog_{secrets.token_hex(8)}"
+        with get_db_session() as session:
+            entry = AdminAuditLog(
+                log_id=log_id,
+                actor_user_id=actor_user_id,
+                actor_email=actor_email,
+                action=action,
+                target_user_id=target_user_id,
+                ip_address=ip_address,
+                details_json=json.dumps(details or {}, default=str),
+            )
+            session.add(entry)
+    except Exception:
+        pass
+
+
+def list_admin_audit_logs(limit: int = 30) -> List[Dict[str, Any]]:
+    """Return latest administrative audit logs."""
+    with get_db_session() as session:
+        rows = (
+            session.query(AdminAuditLog)
+            .order_by(AdminAuditLog.created_at.desc())
+            .limit(limit)
+            .all()
+        )
+        return [r.to_dict() for r in rows]
 
 

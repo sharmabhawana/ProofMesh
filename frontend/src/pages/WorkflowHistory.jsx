@@ -17,6 +17,8 @@ export default function WorkflowHistory({ onNavigate }) {
   const [selectedWorkflow, setSelectedWorkflow] = useState(null);
   const [error, setError] = useState(null);
   const [lastUpdated, setLastUpdated] = useState(null);
+  const [page, setPage] = useState(1);
+  const pageSize = 12;
 
   const fetchWorkflows = async () => {
     setLoading(true);
@@ -65,6 +67,13 @@ export default function WorkflowHistory({ onNavigate }) {
     const matchesStatus = statusFilter === "all" || w.status === statusFilter;
     return matchesSearch && matchesStatus;
   });
+
+  const totalPages = Math.max(1, Math.ceil(filteredWorkflows.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const paginatedWorkflows = filteredWorkflows.slice(
+    (safePage - 1) * pageSize,
+    safePage * pageSize
+  );
 
   return (
     <div className="page">
@@ -196,7 +205,7 @@ export default function WorkflowHistory({ onNavigate }) {
                 </tr>
               </thead>
               <tbody>
-                {filteredWorkflows.map((wf) => (
+                {paginatedWorkflows.map((wf) => (
                   <tr
                     key={wf.id}
                     style={{ borderBottom: "1px solid var(--border)", transition: "background 0.15s" }}
@@ -248,6 +257,31 @@ export default function WorkflowHistory({ onNavigate }) {
                 ))}
               </tbody>
             </table>
+            {totalPages > 1 && (
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 16px", borderTop: "1px solid var(--border)", fontSize: "12px" }}>
+                <span style={{ color: "var(--muted)" }}>
+                  Page {safePage} of {totalPages} ({filteredWorkflows.length} workflows)
+                </span>
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <button
+                    type="button"
+                    className="button button-secondary button-sm"
+                    disabled={safePage <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary button-sm"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

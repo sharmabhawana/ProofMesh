@@ -12,8 +12,9 @@ import {
   BadgeCheck,
 } from "lucide-react";
 import { useAuth } from "../context/useAuth";
+import GoogleSignInButton from "../components/GoogleSignInButton";
 
-export default function Register({ onSwitchToLogin }) {
+export default function Register({ onSwitchToLogin, onBackHome, onLoginSuccess }) {
   const { register } = useAuth();
   const [fullName, setFullName] = useState("");
   const [username, setUsername] = useState("");
@@ -562,6 +563,26 @@ export default function Register({ onSwitchToLogin }) {
                 <ArrowRight size={16} />
               </button>
             </form>
+
+            <GoogleSignInButton
+              portal="user"
+              onSuccess={() => {
+                if (onLoginSuccess) onLoginSuccess("overview");
+              }}
+              onError={(msg) => setError(msg)}
+            />
+
+            {onBackHome && (
+              <div style={{ textAlign: "center", marginTop: "12px" }}>
+                <button
+                  type="button"
+                  onClick={onBackHome}
+                  style={{ fontSize: "12px", color: "var(--muted)", textDecoration: "underline", cursor: "pointer" }}
+                >
+                  ← Return to Public Home
+                </button>
+              </div>
+            )}
 
             {/* Back to Login */}
             <div
