@@ -7,10 +7,11 @@ export const authService = {
    * @param {string} password - plain password
    * @param {string} [portal="unified"] - optional explicit portal override
    */
-  async login(email, password, portal = "unified") {
+  async login(email, password, portal = "unified", rememberMe = false) {
     const params = new URLSearchParams();
     params.append("username", email.trim());
     params.append("password", password);
+    params.append("remember_me", rememberMe ? "true" : "false");
     if (portal === "admin" || portal === "user") {
       params.append("scope", portal);
     }
@@ -29,12 +30,21 @@ export const authService = {
 
     const { access_token, user } = response.data;
     if (access_token) {
-      localStorage.setItem("proofmesh_token", access_token);
-      if (user) {
-        localStorage.setItem("proofmesh_user", JSON.stringify(user));
-      }
+      this._persistSession(access_token, user, rememberMe);
     }
     return response.data;
+  },
+
+  _persistSession(accessToken, user, rememberMe = false) {
+    localStorage.removeItem("proofmesh_token");
+    localStorage.removeItem("proofmesh_user");
+    sessionStorage.removeItem("proofmesh_token");
+    sessionStorage.removeItem("proofmesh_user");
+    const target = rememberMe ? localStorage : sessionStorage;
+    target.setItem("proofmesh_token", accessToken);
+    if (user) {
+      target.setItem("proofmesh_user", JSON.stringify(user));
+    }
   },
 
   /**
@@ -60,13 +70,14 @@ export const authService = {
   async getProfile() {
     const response = await api.get("/api/auth/me");
     if (response.data) {
-      localStorage.setItem("proofmesh_user", JSON.stringify(response.data));
+      const target = localStorage.getItem("proofmesh_token") ? localStorage : sessionStorage;
+      target.setItem("proofmesh_user", JSON.stringify(response.data));
     }
     return response.data;
   },
 
   /**
-   * Logout user, notify backend to revoke token, and purge local credentials
+   * Logout user, notify backend to revoke token, and purge local + session credentials
    */
   async logout() {
     try {
@@ -78,16 +89,23 @@ export const authService = {
     } finally {
       localStorage.removeItem("proofmesh_token");
       localStorage.removeItem("proofmesh_user");
+      sessionStorage.removeItem("proofmesh_token");
+      sessionStorage.removeItem("proofmesh_user");
       window.dispatchEvent(new CustomEvent("proofmesh-auth-change"));
     }
   },
 
   getToken() {
-    return localStorage.getItem("proofmesh_token");
+    return (
+      localStorage.getItem("proofmesh_token") ||
+      sessionStorage.getItem("proofmesh_token")
+    );
   },
 
   getUser() {
-    const raw = localStorage.getItem("proofmesh_user");
+    const raw =
+      localStorage.getItem("proofmesh_user") ||
+      sessionStorage.getItem("proofmesh_user");
     if (!raw) return null;
     try {
       return JSON.parse(raw);
@@ -97,7 +115,7 @@ export const authService = {
   },
 
   isAuthenticated() {
-    return !!localStorage.getItem("proofmesh_token");
+    return !!this.getToken();
   },
 
   /**
@@ -130,17 +148,19 @@ export const authService = {
     return response.data;
   },
 
-  async googleLogin(credential, portal = "unified") {
-    const response = await api.post("/api/auth/google", {
+  async googleLogin(credential, portal = "unified", rememberMe = true, linkPassword = null) {
+    const payload = {
       credential,
       portal,
-    });
+      remember_me: rememberMe,
+    };
+    if (linkPassword) {
+      payload.link_password = linkPassword;
+    }
+    const response = await api.post("/api/auth/google", payload);
     const { access_token, user } = response.data;
     if (access_token) {
-      localStorage.setItem("proofmesh_token", access_token);
-      if (user) {
-        localStorage.setItem("proofmesh_user", JSON.stringify(user));
-      }
+      this._persistSession(access_token, user, rememberMe);
     }
     return response.data;
   },

@@ -85,7 +85,7 @@ export default function SystemHealth({
         { label: "Data Pipeline", value: isNeo4jLive ? "Neo4j Live Bolt Server" : "Verified Provenance Ledger" },
         { label: "Indexed Nodes", value: `${workflowData?.total_nodes ?? workflowData?.nodes?.length ?? 0} Nodes` },
         { label: "Relationships", value: `${workflowData?.total_relationships ?? workflowData?.relationships?.length ?? 0} Edges` },
-        { label: "Graph Database", value: "proofmesh" },
+        { label: "Graph Database", value: healthData?.neo4j?.database || "proofmesh" },
       ],
     },
     {

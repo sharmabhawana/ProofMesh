@@ -37,6 +37,13 @@ from security_utils import (
 ANALYZER_STORAGE_DIR = get_storage_root() / "analyzer_datasets"
 ANALYZER_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 
+
+def get_analyzer_storage_dir() -> Path:
+    """Resolve configurable persistent directory for analyzer datasets."""
+    target = get_storage_root() / "analyzer_datasets"
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
 ALLOWED_DATASET_EXTENSIONS = {".csv", ".json", ".jsonl", ".txt", ".zip"}
 
 CRYPTOGRAPHIC_SCOPE_NOTE = (
@@ -301,9 +308,9 @@ def analyze_dataset_payload(
         raise ValueError(f"Dataset parsing failed ({IntegrityStatus.ANALYSIS_FAILED}): {parse_err}") from parse_err
 
     # Persist snapshot to configurable storage root
-    ANALYZER_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+    storage_dir = get_analyzer_storage_dir()
     safe_basename = Path(active_filename).name
-    storage_file = ANALYZER_STORAGE_DIR / f"{dataset_id}_{safe_basename}"
+    storage_file = storage_dir / f"{dataset_id}_{safe_basename}"
     with open(storage_file, "wb") as f:
         f.write(active_bytes)
 
@@ -492,8 +499,8 @@ def create_tampered_copy_from_dataset(
     now_dt = datetime.now(timezone.utc)
     tamper_dataset_id = f"ds_tampered_{uuid.uuid4().hex[:10]}"
     tamper_filename = f"tampered_{original_filename}"
-    ANALYZER_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
-    tamper_path = ANALYZER_STORAGE_DIR / f"{tamper_dataset_id}_{tamper_filename}"
+    storage_dir = get_analyzer_storage_dir()
+    tamper_path = storage_dir / f"{tamper_dataset_id}_{tamper_filename}"
     with open(tamper_path, "wb") as f:
         f.write(modified_bytes)
 
@@ -574,6 +581,7 @@ def register_dataset_lifecycle_in_neo4j(
     file_id = f"file_{dataset_id}"
     sha256 = dataset_info["sha256_hash"]
     hash_id = f"sha256_{sha256[:16]}"
+    owner_user_id = dataset_info.get("user_id")
     now_iso = datetime.now(timezone.utc).isoformat()
 
     try:
@@ -588,7 +596,8 @@ def register_dataset_lifecycle_in_neo4j(
             s.source_url = $source_url,
             s.publisher = $publisher,
             s.license = $license,
-            s.doi = $doi
+            s.doi = $doi,
+            s.user_id = COALESCE($user_id, s.user_id)
 
         MERGE (d:Dataset {dataset_id: $dataset_id})
         SET d.name = $dataset_name,
@@ -600,23 +609,27 @@ def register_dataset_lifecycle_in_neo4j(
             d.row_count = $row_count,
             d.column_count = $column_count,
             d.source_url = $source_url,
-            d.retrieval_timestamp = $retrieval_ts
+            d.retrieval_timestamp = $retrieval_ts,
+            d.user_id = COALESCE($user_id, d.user_id)
 
         MERGE (f:DatasetFile {file_id: $file_id})
         SET f.filename = $filename,
             f.file_type = $file_type,
-            f.file_size = $file_size
+            f.file_size = $file_size,
+            f.user_id = COALESCE($user_id, f.user_id)
 
         MERGE (h:SHA256Hash {hash_id: $hash_id})
         SET h.digest = $sha256,
             h.algorithm = 'SHA-256',
-            h.reference_digest = $reference_sha256
+            h.reference_digest = $reference_sha256,
+            h.user_id = COALESCE($user_id, h.user_id)
 
         MERGE (v:VerificationEvent {event_id: $event_id})
         SET v.status = $verification_status,
             v.comparison_result = $comparison_result,
             v.timestamp = $now_iso,
-            v.explanation = $explanation
+            v.explanation = $explanation,
+            v.user_id = COALESCE($user_id, v.user_id)
 
         MERGE (d)-[:PROVIDED_BY]->(s)
         MERGE (d)-[:HAS_FILE]->(f)
@@ -655,6 +668,7 @@ def register_dataset_lifecycle_in_neo4j(
                 comparison_result=dataset_info.get("comparison_result") or "",
                 now_iso=now_iso,
                 explanation=str(dataset_info.get("explanation") or "")[:300],
+                user_id=owner_user_id,
             )
 
             parent_id = dataset_info.get("parent_dataset_id")

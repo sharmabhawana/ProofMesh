@@ -1,6 +1,5 @@
 import { useState } from "react";
 import {
-  ShieldCheck,
   Mail,
   ArrowLeft,
   CheckCircle,
@@ -8,8 +7,9 @@ import {
   Loader,
 } from "lucide-react";
 import authService from "../services/authService";
+import AuthCardShell from "../components/AuthCardShell";
 
-export default function ForgotPassword({ onBackToLogin }) {
+export default function ForgotPassword({ onBackToLogin, onBackHome }) {
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -38,310 +38,190 @@ export default function ForgotPassword({ onBackToLogin }) {
     } catch (err) {
       const detail =
         err?.response?.data?.detail ||
-        "Something went wrong. Please try again later.";
+        "Unable to process reset request right now. Please try again shortly.";
       setError(detail);
     } finally {
       setLoading(false);
     }
   };
 
-  const accentColor = "#3b82f6";
-  const accentGradient = "linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%)";
-  const accentShadow = "rgba(59, 130, 246, 0.3)";
-
   return (
-    <div
-      className="auth-page-container"
-      style={{
-        width: "100%",
-        flex: 1,
-        minHeight: "100vh",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: "24px",
-        background: "var(--bg)",
-      }}
+    <AuthCardShell
+      onBackHome={onBackHome}
+      title="Reset your password"
+      subtitle="Enter your registered email address and we will send you a password reset link."
+      footer={
+        <>
+          Remember your password?{" "}
+          <button
+            type="button"
+            onClick={() => onBackToLogin && onBackToLogin("user")}
+            style={{
+              background: "none",
+              border: "none",
+              color: "#2563eb",
+              fontWeight: 650,
+              cursor: "pointer",
+              padding: 0,
+            }}
+          >
+            Back to Sign In
+          </button>
+        </>
+      }
     >
-      <div
-        className="auth-card"
-        style={{
-          width: "100%",
-          maxWidth: "450px",
-          background: "var(--panel)",
-          border: "1px solid var(--border)",
-          borderRadius: "16px",
-          padding: "36px 32px",
-          boxShadow: "var(--shadow)",
-          margin: "0 auto",
-        }}
-      >
-        {/* Brand Header */}
-        <div style={{ textAlign: "center", marginBottom: "28px" }}>
+      {submitted ? (
+        <div style={{ textAlign: "center" }}>
           <div
             style={{
-              width: 52,
-              height: 52,
-              borderRadius: "14px",
-              background: accentGradient,
-              color: "#fff",
-              display: "grid",
-              placeItems: "center",
-              margin: "0 auto 14px",
-              boxShadow: `0 6px 18px ${accentShadow}`,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: "12px",
+              padding: "20px 16px",
+              background: "rgba(16, 185, 129, 0.08)",
+              border: "1px solid rgba(16, 185, 129, 0.25)",
+              borderRadius: "10px",
+              marginBottom: "18px",
             }}
           >
-            <ShieldCheck size={28} />
+            <CheckCircle size={32} style={{ color: "#10b981" }} />
+            <div>
+              <p style={{ color: "#10b981", fontWeight: 650, fontSize: "14px", margin: "0 0 6px" }}>
+                Check your inbox
+              </p>
+              <p style={{ color: "var(--muted)", fontSize: "12.5px", lineHeight: 1.55, margin: 0 }}>
+                If an account matches that email address, a password reset link has been sent (valid for 15 minutes).
+              </p>
+            </div>
           </div>
-          <div
-            style={{
-              display: "inline-block",
-              fontSize: "10px",
-              fontWeight: 700,
-              textTransform: "uppercase",
-              letterSpacing: "0.08em",
-              padding: "3px 8px",
-              borderRadius: "5px",
-              background: "rgba(59, 130, 246, 0.15)",
-              color: accentColor,
-              marginBottom: "8px",
-            }}
-          >
-            Account Recovery
-          </div>
-          <h2
-            style={{
-              fontSize: "21px",
-              fontWeight: 750,
-              color: "var(--text)",
-              margin: 0,
-            }}
-          >
-            Reset Your Password
-          </h2>
-          <p
-            style={{
-              fontSize: "12px",
-              color: "var(--muted)",
-              marginTop: "6px",
-              lineHeight: 1.5,
-            }}
-          >
-            Enter your registered email address and we'll send you a secure reset link.
-          </p>
-        </div>
 
-        {/* Success state */}
-        {submitted ? (
-          <div style={{ textAlign: "center" }}>
+          <button
+            type="button"
+            onClick={() => onBackToLogin && onBackToLogin("user")}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: "8px",
+              width: "100%",
+              height: "44px",
+              borderRadius: "9px",
+              border: "1px solid var(--border)",
+              background: "var(--panel-soft)",
+              color: "var(--text)",
+              fontSize: "13.5px",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            <ArrowLeft size={15} />
+            <span>Back to Sign In</span>
+          </button>
+        </div>
+      ) : (
+        <>
+          {error && (
             <div
+              role="alert"
               style={{
                 display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                gap: "14px",
-                padding: "24px 16px",
-                background: "rgba(16, 185, 129, 0.08)",
-                border: "1px solid rgba(16, 185, 129, 0.25)",
-                borderRadius: "12px",
-                marginBottom: "24px",
+                alignItems: "flex-start",
+                gap: "10px",
+                padding: "11px 13px",
+                background: "rgba(239, 68, 68, 0.1)",
+                border: "1px solid rgba(239, 68, 68, 0.25)",
+                borderRadius: "8px",
+                color: "#ef4444",
+                fontSize: "12.5px",
+                lineHeight: 1.45,
+                marginBottom: "18px",
               }}
             >
-              <CheckCircle
-                size={36}
-                style={{ color: "#10b981", flexShrink: 0 }}
-              />
-              <div>
-                <p
+              <AlertCircle size={16} style={{ flexShrink: 0, marginTop: "2px" }} />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: "15px" }}>
+            <div>
+              <label
+                htmlFor="forgot-email"
+                style={{ display: "block", fontSize: "12.5px", fontWeight: 600, color: "var(--text)", marginBottom: "6px" }}
+              >
+                Email Address
+              </label>
+              <div style={{ position: "relative" }}>
+                <Mail
+                  size={16}
                   style={{
-                    color: "#10b981",
-                    fontWeight: 650,
-                    fontSize: "14px",
-                    margin: "0 0 6px",
-                  }}
-                >
-                  Check your inbox
-                </p>
-                <p
-                  style={{
+                    position: "absolute",
+                    left: "13px",
+                    top: "50%",
+                    transform: "translateY(-50%)",
                     color: "var(--muted)",
-                    fontSize: "12px",
-                    lineHeight: 1.6,
-                    margin: 0,
                   }}
-                >
-                  If an account with that email exists, we've sent a password reset link. The link will expire in 15 minutes.
-                </p>
+                />
+                <input
+                  id="forgot-email"
+                  type="email"
+                  placeholder="name@example.com"
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                  disabled={loading}
+                  style={{
+                    width: "100%",
+                    padding: "10px 14px 10px 38px",
+                    borderRadius: "9px",
+                    border: "1px solid var(--border)",
+                    background: "var(--panel-soft)",
+                    color: "var(--text)",
+                    fontSize: "13.5px",
+                    outline: "none",
+                    boxSizing: "border-box",
+                  }}
+                />
               </div>
             </div>
 
             <button
-              type="button"
-              onClick={() => onBackToLogin("user")}
+              type="submit"
+              disabled={loading}
               style={{
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
                 gap: "8px",
                 width: "100%",
-                padding: "12px",
+                height: "44px",
                 borderRadius: "9px",
-                border: "1px solid var(--border)",
-                background: "var(--panel-soft)",
-                color: "var(--text)",
-                fontSize: "13px",
+                border: "none",
+                background: "#2563eb",
+                color: "#fff",
+                fontSize: "13.5px",
                 fontWeight: 650,
-                cursor: "pointer",
+                cursor: loading ? "not-allowed" : "pointer",
+                opacity: loading ? 0.75 : 1,
+                boxShadow: "0 2px 8px rgba(37, 99, 235, 0.24)",
               }}
             >
-              <ArrowLeft size={15} />
-              Back to Sign In
+              {loading ? (
+                <>
+                  <Loader size={15} className="spin" />
+                  <span>Sending reset link...</span>
+                </>
+              ) : (
+                <>
+                  <Mail size={15} />
+                  <span>Send Reset Link</span>
+                </>
+              )}
             </button>
-          </div>
-        ) : (
-          <>
-            {/* Error banner */}
-            {error && (
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "flex-start",
-                  gap: "10px",
-                  padding: "12px 14px",
-                  background: "rgba(239, 68, 68, 0.1)",
-                  border: "1px solid rgba(239, 68, 68, 0.25)",
-                  borderRadius: "8px",
-                  color: "#ef4444",
-                  fontSize: "12px",
-                  lineHeight: 1.5,
-                  marginBottom: "20px",
-                }}
-              >
-                <AlertCircle
-                  size={16}
-                  style={{ flexShrink: 0, marginTop: "2px" }}
-                />
-                <span>{error}</span>
-              </div>
-            )}
-
-            {/* Form */}
-            <form
-              onSubmit={handleSubmit}
-              style={{ display: "flex", flexDirection: "column", gap: "16px" }}
-            >
-              <div>
-                <label
-                  style={{
-                    display: "block",
-                    fontSize: "12px",
-                    fontWeight: 650,
-                    color: "var(--text)",
-                    marginBottom: "6px",
-                  }}
-                >
-                  Email Address
-                </label>
-                <div style={{ position: "relative" }}>
-                  <Mail
-                    size={16}
-                    style={{
-                      position: "absolute",
-                      left: "14px",
-                      top: "50%",
-                      transform: "translateY(-50%)",
-                      color: "var(--muted)",
-                    }}
-                  />
-                  <input
-                    type="email"
-                    placeholder="user@domain.com"
-                    autoComplete="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    required
-                    disabled={loading}
-                    style={{
-                      width: "100%",
-                      padding: "11px 14px 11px 40px",
-                      borderRadius: "9px",
-                      border: "1px solid var(--border)",
-                      background: "var(--panel-soft)",
-                      color: "var(--text)",
-                      fontSize: "13px",
-                      outline: "none",
-                      boxSizing: "border-box",
-                      opacity: loading ? 0.6 : 1,
-                    }}
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: "8px",
-                  width: "100%",
-                  padding: "12px",
-                  borderRadius: "9px",
-                  border: "none",
-                  background: accentGradient,
-                  color: "#fff",
-                  fontSize: "13px",
-                  fontWeight: 650,
-                  cursor: loading ? "not-allowed" : "pointer",
-                  opacity: loading ? 0.75 : 1,
-                  boxShadow: `0 4px 14px ${accentShadow}`,
-                }}
-              >
-                {loading ? (
-                  <>
-                    <Loader size={15} className="spin" />
-                    Sending recovery link...
-                  </>
-                ) : (
-                  <>
-                    <Mail size={15} />
-                    Send Reset Link
-                  </>
-                )}
-              </button>
-            </form>
-
-            {/* Back to login */}
-            <div
-              style={{
-                marginTop: "20px",
-                paddingTop: "16px",
-                borderTop: "1px solid var(--border)",
-                textAlign: "center",
-                fontSize: "13px",
-                color: "var(--muted)",
-              }}
-            >
-              Remember your password?{" "}
-              <button
-                type="button"
-                onClick={() => onBackToLogin("user")}
-                style={{
-                  background: "none",
-                  border: "none",
-                  color: accentColor,
-                  fontWeight: 650,
-                  cursor: "pointer",
-                  padding: 0,
-                }}
-              >
-                Back to Sign In
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-    </div>
+          </form>
+        </>
+      )}
+    </AuthCardShell>
   );
 }

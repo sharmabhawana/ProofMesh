@@ -209,17 +209,34 @@ function MainDashboard() {
       failed.push("System health");
     }
 
-    try {
-      const impactRes = await dashboardService.getImpactAnalysis({
-        node_type: "DataSource",
-        node_id: "controlled_proofmesh_knowledge_base",
-        unreliable: false,
-        check_integrity: true,
-      });
-      updated.impact = impactRes;
-    } catch {
-      failed.push("Impact analysis");
+    let impactValue = { is_empty: true, affected_decisions: [], affected_decision_count: 0 };
+    const graphNodes = workflowRes.status === "fulfilled" ? workflowRes.value?.nodes || [] : [];
+    if (graphNodes.length > 0) {
+      const preferredNode =
+        graphNodes.find((n) => n.type === "DataSource") ||
+        graphNodes.find((n) => n.type === "Dataset") ||
+        graphNodes[0];
+      const pProps = preferredNode?.properties || {};
+      const targetId =
+        pProps.source_id ||
+        pProps.dataset_id ||
+        pProps.workflow_id ||
+        pProps.name ||
+        preferredNode?.id;
+      if (targetId && preferredNode?.type) {
+        try {
+          impactValue = await dashboardService.getImpactAnalysis({
+            node_type: preferredNode.type,
+            node_id: String(targetId),
+            unreliable: false,
+            check_integrity: true,
+          });
+        } catch {
+          // Non-fatal: workspace may contain custom node types without downstream decisions yet
+        }
+      }
     }
+    updated.impact = impactValue;
 
     return { updated, failed, isHealthOk };
   }, []);
@@ -246,7 +263,14 @@ function MainDashboard() {
     loadDashboardPayload()
       .then(({ updated, failed, isHealthOk }) => {
         if (!active) return;
-        setDashboardData((prev) => ({ ...prev, ...updated }));
+        setDashboardData({
+          trust: null,
+          integrity: null,
+          workflow: null,
+          impact: null,
+          health: null,
+          ...updated,
+        });
         setErrors(failed);
         setBackendConnected(isHealthOk);
         if (isHealthOk) setLastSynced(new Date());
@@ -262,7 +286,7 @@ function MainDashboard() {
     return () => {
       active = false;
     };
-  }, [isAuthenticated, loadDashboardPayload]);
+  }, [isAuthenticated, user?.id, loadDashboardPayload]);
 
   if (authLoading) {
     return (
@@ -324,6 +348,7 @@ function MainDashboard() {
         ) : unauthRoute === "forgot-password" ? (
           <ForgotPassword
             mode={authRecoveryMode}
+            onBackHome={() => handleNavigatePublic("home")}
             onBackToLogin={(mode) => {
               if (mode) setAuthRecoveryMode(mode);
               handleNavigatePublic("login");
@@ -332,6 +357,7 @@ function MainDashboard() {
         ) : (
           <ResetPassword
             defaultMode={authRecoveryMode}
+            onBackHome={() => handleNavigatePublic("home")}
             onBackToLogin={(mode) => {
               if (mode) setAuthRecoveryMode(mode);
               handleNavigatePublic("login");
@@ -382,6 +408,7 @@ function MainDashboard() {
             error={errors.includes("Workflow graph") ? "Workflow graph API offline." : null}
             onRefresh={fetchAllData}
             onNavigateToImpact={navigateToImpactWithPreset}
+            onNavigate={handleNavigate}
           />
         );
 
@@ -392,6 +419,7 @@ function MainDashboard() {
             isLoading={loading}
             error={errors.includes("Integrity status") ? "Integrity endpoint error." : null}
             onRefresh={fetchAllData}
+            onNavigate={handleNavigate}
           />
         );
 
@@ -402,6 +430,7 @@ function MainDashboard() {
             isLoading={loading}
             error={errors.includes("Trust score") ? "Trust scoring engine error." : null}
             onRefresh={fetchAllData}
+            onNavigate={handleNavigate}
           />
         );
 

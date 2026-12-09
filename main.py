@@ -1,18 +1,19 @@
 import os
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from neo4j import GraphDatabase
 from dotenv import load_dotenv
 
-from provenance_integrity import verify_saved_chain, simulate_tampering_on_copy, CHAIN_FILE
-from trust_assessment import assess_trust
-from impact_analysis import analyze, build_graph_from_provenance_log
+from provenance_integrity import LOG_FILE, verify_saved_chain, simulate_tampering_on_copy, CHAIN_FILE
+from trust_assessment import assess_trust, assess_user_trust
+from impact_analysis import analyze, build_graph_from_provenance_log, load_graph
 
 from auth.auth_database import initialize_database
-from auth.db_session import check_db_connection
+from auth.db_session import check_db_connection, get_db_session
 from auth.auth_routes import router as auth_router
+from auth.security import get_current_user
 from routers.workflows import router as workflows_router
 from routers.uploads import router as uploads_router
 from routers.reports import router as reports_router
@@ -312,13 +313,51 @@ def public_overview():
 # ============================================================
 
 @app.get("/api/workflow-graph")
-def get_workflow_graph():
+def get_workflow_graph(current_user: dict = Depends(get_current_user)):
 
     driver = None
     try:
         driver = get_neo4j_driver()
     except HTTPException:
         driver = None
+
+    if current_user.get("role") != "admin":
+        try:
+            raw_nodes, raw_edges = load_graph(
+                driver,
+                user_id=current_user["id"],
+                is_admin=False,
+            )
+            formatted_nodes = [
+                {
+                    "id": nid,
+                    "type": (nd.get("labels") or ["Node"])[0],
+                    "properties": nd.get("properties", {}),
+                }
+                for nid, nd in raw_nodes.items()
+            ]
+            formatted_rels = [
+                {
+                    "source": edge["source"],
+                    "target": edge["target"],
+                    "type": edge["relationship"],
+                }
+                for edge in raw_edges
+            ]
+            return {
+                "total_nodes": len(formatted_nodes),
+                "total_relationships": len(formatted_rels),
+                "nodes": formatted_nodes,
+                "relationships": formatted_rels,
+                "source": "neo4j_user_scoped" if driver is not None else "db_user_scoped",
+                "is_empty": len(formatted_nodes) == 0,
+            }
+        finally:
+            if driver is not None:
+                try:
+                    driver.close()
+                except Exception:
+                    pass
 
     if driver is not None:
         try:
@@ -454,12 +493,95 @@ def get_workflow_graph():
 # ============================================================
 
 @app.get("/api/integrity-status")
-def get_integrity_status():
+def get_integrity_status(current_user: dict = Depends(get_current_user)):
     import json
+    from auth.models import DatasetRecord, VerificationEventRecord, Workflow
 
     try:
+        is_admin = current_user.get("role") == "admin"
+        uid = int(current_user["id"])
 
-        # Check whether the saved integrity chain exists
+        if not is_admin:
+            with get_db_session() as session:
+                user_datasets = (
+                    session.query(DatasetRecord)
+                    .filter(DatasetRecord.user_id == uid)
+                    .all()
+                )
+                user_workflows = (
+                    session.query(Workflow)
+                    .filter(Workflow.user_id == uid)
+                    .all()
+                )
+                user_verifications = (
+                    session.query(VerificationEventRecord)
+                    .filter(VerificationEventRecord.user_id == uid)
+                    .all()
+                )
+                ds_ids = {d.dataset_id for d in user_datasets if d.dataset_id}
+                wf_ids = {w.workflow_id for w in user_workflows if w.workflow_id}
+                compromised_count = sum(1 for d in user_datasets if d.is_integrity_compromised)
+                verif_count = len(user_verifications)
+                ds_count = len(user_datasets)
+
+            user_events = []
+            if LOG_FILE.exists():
+                try:
+                    with LOG_FILE.open("r", encoding="utf-8") as lf:
+                        all_events = json.load(lf)
+                    if isinstance(all_events, list):
+                        for ev in all_events:
+                            if not isinstance(ev, dict):
+                                continue
+                            meta = ev.get("metadata") if isinstance(ev.get("metadata"), dict) else {}
+                            if (
+                                (meta.get("user_id") is not None and str(meta.get("user_id")) == str(uid))
+                                or (meta.get("workflow_id") and meta.get("workflow_id") in wf_ids)
+                                or (meta.get("dataset_id") and meta.get("dataset_id") in ds_ids)
+                            ):
+                                user_events.append(ev)
+                except Exception:
+                    user_events = []
+
+            if ds_count == 0 and not wf_ids and verif_count == 0 and not user_events:
+                return {
+                    "status": "NO_DATA",
+                    "is_empty": True,
+                    "integrity_verified": True,
+                    "record_count": 0,
+                    "chain_head": None,
+                    "message": "No verification records in your workspace yet. Upload a dataset or execute an AI workflow to start your SHA-256 provenance chain.",
+                    "tampering_detected": False,
+                }
+
+            chain_valid = True
+            chain_head = None
+            if user_events and CHAIN_FILE.exists():
+                chain_valid = verify_saved_chain()
+                try:
+                    with CHAIN_FILE.open("r", encoding="utf-8") as cf:
+                        cdata = json.load(cf)
+                        chain_head = cdata.get("chain_head")
+                except Exception:
+                    pass
+
+            ok = bool(chain_valid and compromised_count == 0)
+            total_records = len(user_events) + verif_count
+            return {
+                "status": "PASS" if ok else "FAIL",
+                "is_empty": False,
+                "integrity_verified": ok,
+                "record_count": total_records,
+                "chain_head": chain_head,
+                "message": (
+                    f"All {total_records} workspace provenance & verification records passed SHA-256 integrity checks."
+                    if ok
+                    else f"Integrity issue detected ({compromised_count} compromised dataset(s) or chain inconsistency)."
+                ),
+                "tampering_detected": not ok,
+            }
+
+        # Admin / global verification path
         if not CHAIN_FILE.exists():
 
             return {
@@ -527,11 +649,28 @@ def get_integrity_status():
 
 
 @app.post("/api/integrity/simulate-tamper")
-def simulate_tamper_demonstration():
+def simulate_tamper_demonstration(current_user: dict = Depends(get_current_user)):
     """
     Safely demonstrate tampering detection on an isolated in-memory copy
     of the provenance chain without modifying any production ledger files.
     """
+    if current_user.get("role") != "admin":
+        from impact_analysis import get_user_owned_identifiers
+
+        owned = get_user_owned_identifiers(current_user["id"])
+        if not owned.get("has_any"):
+            # Return isolated synthetic demonstration without exposing any other user's events
+            return {
+                "simulated": True,
+                "disk_modified": False,
+                "workspace_empty": True,
+                "tampering_detected": True,
+                "tampered_sequence": 1,
+                "field_modified": "output",
+                "original_preview": "sha256:e3b0c44298fc1c149afbf4c8996fb924",
+                "tampered_preview": "[TAMPERED_IN_MEMORY] sha256:000000000000",
+                "message": "Simulated in-memory modification on a sample record was immediately caught by SHA-256 hash chain verification. No workspace or ledger files were modified.",
+            }
     return simulate_tampering_on_copy()
 
 
@@ -540,17 +679,21 @@ def simulate_tamper_demonstration():
 # ============================================================
 
 @app.get("/api/trust-score")
-def get_trust_score():
+def get_trust_score(current_user: dict = Depends(get_current_user)):
 
     try:
 
-        # Reuse existing Week 6 trust assessment
-        report = assess_trust()
+        report = assess_user_trust(
+            user_id=current_user["id"],
+            is_admin=(current_user.get("role") == "admin"),
+        )
 
         return {
             "project": report["project"],
+            "is_empty": report.get("is_empty", False),
             "trust_score": report["trust_score"],
             "trust_category": report["trust_category"],
+            "message": report.get("message"),
             "methodology_note": report.get("methodology_note"),
             "weights": report["weights"],
             "metrics": report["metrics"],
@@ -576,7 +719,8 @@ def get_impact_analysis(
     node_type: str,
     node_id: str,
     unreliable: bool = False,
-    check_integrity: bool = False
+    check_integrity: bool = False,
+    current_user: dict = Depends(get_current_user),
 ):
 
     driver = None
@@ -608,6 +752,9 @@ def get_impact_analysis(
                 )
             )
 
+        scoped_uid = current_user["id"]
+        is_admin = current_user.get("role") == "admin"
+
         # Run impact analysis with Neo4j driver, falling back to local DB/ledger graph if node is missing in Neo4j
         try:
             report = analyze(
@@ -615,7 +762,9 @@ def get_impact_analysis(
                 node_type=node_type,
                 node_id=node_id,
                 unreliable=unreliable,
-                check_integrity=check_integrity
+                check_integrity=check_integrity,
+                user_id=scoped_uid,
+                is_admin=is_admin,
             )
         except ValueError:
             if driver is not None:
@@ -624,7 +773,9 @@ def get_impact_analysis(
                     node_type=node_type,
                     node_id=node_id,
                     unreliable=unreliable,
-                    check_integrity=check_integrity
+                    check_integrity=check_integrity,
+                    user_id=scoped_uid,
+                    is_admin=is_admin,
                 )
             else:
                 raise

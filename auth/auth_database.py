@@ -35,17 +35,43 @@ def initialize_database() -> None:
     # Create all tables defined in SQLAlchemy models
     Base.metadata.create_all(bind=engine)
 
-    # Ensure unique index on username exists even on legacy SQLite
+    # Ensure unique index on username exists cleanly (isolated from column migrations)
+    from sqlalchemy import inspect, text
     try:
-        from sqlalchemy import text
-        with engine.connect() as conn:
+        with engine.begin() as conn:
             conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_users_username ON users(username)"))
-            # Schema migration: ensure role_scope column exists on password_reset_tokens
+    except Exception:
+        pass
+
+    # Schema migration: ensure role_scope column exists on password_reset_tokens
+    try:
+        inspector = inspect(engine)
+        if inspector.has_table("password_reset_tokens"):
+            cols = {c["name"] for c in inspector.get_columns("password_reset_tokens")}
+            if "role_scope" not in cols:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("ALTER TABLE password_reset_tokens ADD COLUMN role_scope VARCHAR(16) DEFAULT 'user'")
+                    )
+        if inspector.has_table("users"):
+            user_cols = {c["name"] for c in inspector.get_columns("users")}
+            if "google_sub" not in user_cols:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("ALTER TABLE users ADD COLUMN google_sub VARCHAR(128)")
+                    )
+            if "auth_provider" not in user_cols:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("ALTER TABLE users ADD COLUMN auth_provider VARCHAR(32) DEFAULT 'email'")
+                    )
             try:
-                conn.execute(text("ALTER TABLE password_reset_tokens ADD COLUMN role_scope VARCHAR(16) DEFAULT 'user'"))
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("CREATE UNIQUE INDEX IF NOT EXISTS uq_users_google_sub ON users(google_sub)")
+                    )
             except Exception:
-                pass  # Column already exists or table freshly created
-            conn.commit()
+                pass
     except Exception:
         pass
 
@@ -91,6 +117,43 @@ def find_user_by_username(username: str) -> Optional[User]:
         return user
 
 
+def find_user_by_google_sub(google_sub: str) -> Optional[User]:
+    """Find a user by verified Google OAuth `sub` identifier."""
+    clean_sub = (google_sub or "").strip()
+    if not clean_sub:
+        return None
+    with get_db_session() as session:
+        user = (
+            session.query(User)
+            .filter(User.google_sub == clean_sub)
+            .first()
+        )
+        if user:
+            session.expunge(user)
+        return user
+
+
+def link_google_account(
+    user_id: int,
+    google_sub: str,
+    full_name: Optional[str] = None,
+) -> bool:
+    """Bind a verified Google `sub` onto an existing verified user account."""
+    clean_sub = (google_sub or "").strip()
+    if not clean_sub:
+        return False
+    with get_db_session() as session:
+        user = session.query(User).filter(User.id == user_id).first()
+        if not user:
+            return False
+        user.google_sub = clean_sub
+        if not user.auth_provider or user.auth_provider == "email":
+            user.auth_provider = "email+google"
+        if full_name and not user.full_name:
+            user.full_name = full_name.strip()[:100]
+        return True
+
+
 def find_user_by_username_or_email(identifier: str) -> Optional[User]:
     """Find a user by either username or email (case-insensitive)."""
     clean = identifier.strip().lower()
@@ -125,6 +188,8 @@ def create_user(
     password_hash: str,
     role: str = "user",
     full_name: Optional[str] = None,
+    google_sub: Optional[str] = None,
+    auth_provider: str = "email",
 ) -> int:
     """
     Create a new user in the database.
@@ -150,6 +215,8 @@ def create_user(
             role=role,
             is_active=True,
             full_name=clean_name,
+            google_sub=(google_sub.strip() if google_sub else None),
+            auth_provider=auth_provider or "email",
         )
         session.add(new_user)
         session.flush()

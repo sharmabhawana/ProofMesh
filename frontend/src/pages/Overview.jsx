@@ -48,8 +48,10 @@ export default function Overview({
   } = dashboardData;
 
   const trustScore = trust?.trust_score;
-  const trustCategory = trust?.trust_category || "Moderate";
+  const isWorkspaceEmpty = Boolean((trust?.is_empty || trustScore == null) && (workflow?.is_empty || (workflow?.total_nodes ?? workflow?.nodes?.length ?? 0) === 0));
+  const trustCategory = trust?.trust_category || (isWorkspaceEmpty ? "No Data" : "Moderate");
   const integrityVerified = integrity?.integrity_verified ?? false;
+  const integrityIsEmpty = Boolean(integrity?.is_empty || integrity?.status === "NO_DATA");
 
   const totalNodes = workflow?.total_nodes ?? workflow?.nodes?.length ?? 0;
   const totalRels =
@@ -208,26 +210,72 @@ export default function Overview({
         ))}
       </div>
 
+      {/* New-User Empty Workspace Callout */}
+      {isWorkspaceEmpty && (
+        <section
+          className="panel"
+          style={{
+            background: "linear-gradient(135deg, rgba(37, 99, 235, 0.08), rgba(16, 185, 129, 0.05))",
+            border: "1px solid rgba(37, 99, 235, 0.28)",
+            borderRadius: "14px",
+            padding: "22px 24px",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "16px",
+          }}
+        >
+          <div style={{ maxWidth: 640 }}>
+            <div className="eyebrow" style={{ color: "#2563eb" }}>GETTING STARTED</div>
+            <h2 style={{ fontSize: "18px", fontWeight: 750, color: "var(--text)", margin: "4px 0 6px" }}>
+              Upload your first dataset to get started
+            </h2>
+            <p style={{ fontSize: "13px", color: "var(--muted)", margin: 0, lineHeight: 1.55 }}>
+              Your workspace is clean and isolated to your account. Upload or link a dataset in Provenance Analyzer, or run an AI workflow to generate your cryptographic hash chain, trust metrics, and provenance graph.
+            </p>
+          </div>
+          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="button button-primary"
+              onClick={() => onNavigate("analyzer")}
+            >
+              <Upload size={15} />
+              <span>Upload Dataset</span>
+            </button>
+            <button
+              type="button"
+              className="button button-secondary"
+              onClick={() => onNavigate("create-workflow")}
+            >
+              <Play size={15} />
+              <span>Create Workflow</span>
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* KPI Stats Grid */}
       <section className="stats-grid">
         <StatCard
           label="Overall Trust Score"
           value={trustScore != null ? `${trustScore}/100` : "--"}
-          detail={`${trustCategory} trust classification`}
+          detail={trust?.is_empty ? "Upload dataset or run workflow first" : `${trustCategory} trust classification`}
           icon={ShieldCheck}
-          status={trustCategory === "High" ? "online" : "warning"}
+          status={trustScore == null ? "online" : trustCategory === "High" ? "online" : "warning"}
         />
         <StatCard
           label="SHA-256 Integrity"
-          value={integrity ? (integrityVerified ? "VERIFIED" : "ATTENTION") : "--"}
+          value={integrity ? (integrityIsEmpty ? "READY" : integrityVerified ? "VERIFIED" : "ATTENTION") : "--"}
           detail={integrity?.message || "Cryptographic hash chain status"}
           icon={LockKeyhole}
-          status={integrityVerified ? "online" : "warning"}
+          status={integrityVerified || integrityIsEmpty ? "online" : "warning"}
         />
         <StatCard
           label="Workflow Graph Nodes"
           value={totalNodes}
-          detail={`${totalRels} directed dependencies`}
+          detail={totalNodes === 0 ? "No graph records yet" : `${totalRels} directed dependencies`}
           icon={Network}
         />
         <StatCard
@@ -272,54 +320,60 @@ export default function Overview({
           </div>
 
           <TrustGauge
-            score={trustScore}
+            score={trustScore ?? 0}
             category={trustCategory}
             size={200}
             showNote={false}
           />
 
-          <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-            {Object.entries(metrics).map(([key, metric]) => {
-              const label = key.replaceAll("_", " ");
-              const score = metric.score ?? 0;
-              return (
-                <div key={key}>
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      fontSize: "12px",
-                      marginBottom: "4px",
-                    }}
-                  >
-                    <span style={{ textTransform: "capitalize", color: "var(--muted)" }}>
-                      {label}
-                    </span>
-                    <strong style={{ color: "var(--text)" }}>{score}/100</strong>
-                  </div>
-                  <div
-                    style={{
-                      height: 6,
-                      background: "var(--track)",
-                      borderRadius: 3,
-                      overflow: "hidden",
-                    }}
-                  >
+          {trust?.is_empty ? (
+            <p style={{ fontSize: "12.5px", color: "var(--muted)", margin: 0, textAlign: "center", lineHeight: 1.5 }}>
+              Upload a dataset or run an AI workflow to generate your workspace&apos;s cryptographic trust breakdown.
+            </p>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+              {Object.entries(metrics).map(([key, metric]) => {
+                const label = key.replaceAll("_", " ");
+                const score = metric.score ?? 0;
+                return (
+                  <div key={key}>
                     <div
                       style={{
-                        width: `${score}%`,
-                        height: "100%",
-                        background:
-                          score >= 80 ? "#10b981" : score >= 60 ? "#3b82f6" : "#f59e0b",
-                        borderRadius: 3,
-                        transition: "width 0.8s ease",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: "12px",
+                        marginBottom: "4px",
                       }}
-                    />
+                    >
+                      <span style={{ textTransform: "capitalize", color: "var(--muted)" }}>
+                        {label}
+                      </span>
+                      <strong style={{ color: "var(--text)" }}>{score}/100</strong>
+                    </div>
+                    <div
+                      style={{
+                        height: 6,
+                        background: "var(--track)",
+                        borderRadius: 3,
+                        overflow: "hidden",
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: `${score}%`,
+                          height: "100%",
+                          background:
+                            score >= 80 ? "#10b981" : score >= 60 ? "#3b82f6" : "#f59e0b",
+                          borderRadius: 3,
+                          transition: "width 0.8s ease",
+                        }}
+                      />
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </article>
 
         {/* Cryptographic Integrity Status Card */}
@@ -492,12 +546,54 @@ export default function Overview({
           </button>
         </div>
 
-        <WorkflowGraph
-          nodes={workflow?.nodes || []}
-          relationships={workflow?.relationships || []}
-          height="380px"
-          onSelectNode={() => onNavigate("workflow")}
-        />
+        {totalNodes === 0 ? (
+          <div
+            style={{
+              padding: "40px 24px",
+              borderRadius: "12px",
+              border: "1px dashed var(--border)",
+              background: "var(--panel-soft)",
+              textAlign: "center",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: "12px",
+            }}
+          >
+            <Network size={34} style={{ color: "var(--muted)" }} />
+            <div style={{ fontSize: "15px", fontWeight: 700, color: "var(--text)" }}>
+              No provenance graph nodes in your workspace yet
+            </div>
+            <p style={{ fontSize: "13px", color: "var(--muted)", maxWidth: 460, margin: 0, lineHeight: 1.5 }}>
+              Upload a dataset in Provenance Analyzer or execute an AI workflow to automatically build your interactive provenance graph.
+            </p>
+            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", marginTop: "4px" }}>
+              <button
+                type="button"
+                className="button button-primary"
+                onClick={() => onNavigate("analyzer")}
+              >
+                <Upload size={14} />
+                <span>Upload First Dataset</span>
+              </button>
+              <button
+                type="button"
+                className="button button-secondary"
+                onClick={() => onNavigate("create-workflow")}
+              >
+                <Play size={14} />
+                <span>Create AI Workflow</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <WorkflowGraph
+            nodes={workflow?.nodes || []}
+            relationships={workflow?.relationships || []}
+            height="380px"
+            onSelectNode={() => onNavigate("workflow")}
+          />
+        )}
       </section>
 
       {/* System Health Quick Glance */}

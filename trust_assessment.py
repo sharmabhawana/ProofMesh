@@ -1,6 +1,7 @@
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 from dotenv import load_dotenv
 
@@ -670,6 +671,177 @@ def assess_dataset_trust(dataset_dict: dict, dependent_workflows: list | None = 
             "This index is a documented heuristic summarizing observed provenance evidence, not an objective probability of truth.",
             "A SHA-256 match establishes byte-for-byte equality against the compared reference, not cryptographic publisher identity.",
             "Declared metadata (such as user-supplied publisher or license strings) is trusted only when corroborated by independent retrieval.",
+        ],
+    }
+
+
+def assess_user_trust(user_id: Optional[int], is_admin: bool = False) -> dict:
+    """
+    Compute a workspace-scoped ProofMesh trust assessment strictly from
+    records belonging to `user_id` (datasets, verification events, workflows,
+    and user-scoped provenance log entries). Never leaks global telemetry to new users.
+    """
+    if user_id is None or is_admin:
+        report = assess_trust()
+        report["is_empty"] = False
+        return report
+
+    from auth.db_session import get_db_session
+    from auth.models import DatasetRecord, VerificationEventRecord, Workflow
+
+    uid = int(user_id)
+    with get_db_session() as session:
+        datasets = (
+            session.query(DatasetRecord)
+            .filter(DatasetRecord.user_id == uid)
+            .order_by(DatasetRecord.created_at.desc())
+            .all()
+        )
+        workflows = (
+            session.query(Workflow)
+            .filter(Workflow.user_id == uid)
+            .order_by(Workflow.created_at.desc())
+            .all()
+        )
+        verifications = (
+            session.query(VerificationEventRecord)
+            .filter(VerificationEventRecord.user_id == uid)
+            .order_by(VerificationEventRecord.created_at.desc())
+            .all()
+        )
+        ds_dicts = [d.to_dict() for d in datasets]
+        wf_dicts = [w.to_dict() for w in workflows]
+        wf_ids = {d["workflow_id"] for d in wf_dicts if d.get("workflow_id")}
+        ds_ids = {d["dataset_id"] for d in ds_dicts if d.get("dataset_id")}
+
+    all_events = load_json(LOG_FILE) if LOG_FILE.exists() else []
+    chain_data = load_json(CHAIN_FILE) if CHAIN_FILE.exists() else {}
+    if not isinstance(all_events, list):
+        all_events = []
+    if not isinstance(chain_data, dict):
+        chain_data = {}
+
+    user_events = []
+    for ev in all_events:
+        if not isinstance(ev, dict):
+            continue
+        meta = ev.get("metadata") if isinstance(ev.get("metadata"), dict) else {}
+        if (
+            (meta.get("user_id") is not None and str(meta.get("user_id")) == str(uid))
+            or (meta.get("workflow_id") and meta.get("workflow_id") in wf_ids)
+            or (meta.get("dataset_id") and meta.get("dataset_id") in ds_ids)
+        ):
+            user_events.append(ev)
+
+    if not ds_dicts and not wf_dicts and not user_events:
+        return {
+            "project": "ProofMesh",
+            "is_empty": True,
+            "assessment_time": datetime.now(timezone.utc).isoformat(),
+            "trust_score": None,
+            "trust_category": "No Data",
+            "message": "No datasets or AI workflows recorded in your workspace yet. Upload a dataset or run an AI workflow to compute your workspace trust score.",
+            "methodology_note": "Deterministic weighted provenance heuristic (T = 0.40S + 0.30P + 0.30I), calculated strictly from your workspace records.",
+            "weights": {
+                "source_reliability": SOURCE_WEIGHT,
+                "provenance_completeness": COMPLETENESS_WEIGHT,
+                "integrity_verification": INTEGRITY_WEIGHT,
+            },
+            "metrics": {
+                "source_reliability": {"score": None, "details": {"total_sources": 0}},
+                "provenance_completeness": {"score": None, "details": {"total_events": 0, "complete_events": 0}},
+                "integrity_verification": {"score": None, "verified": True, "message": "No workspace records yet."},
+            },
+            "deduction_reasons": [],
+            "warning": None,
+            "limitations": [
+                "Trust metrics are computed strictly from datasets, workflows, and verification events in your workspace.",
+            ],
+        }
+
+    # Verify ledger chain if user has ledger events, plus dataset integrity state
+    compromised_ds = [d for d in ds_dicts if d.get("is_integrity_compromised")]
+    if user_events and chain_data:
+        chain_ok, chain_msg = verify_integrity(all_events, chain_data)
+    else:
+        chain_ok = True
+        chain_msg = "All user dataset and verification records passed workspace checks."
+
+    integrity_valid = bool(chain_ok and not compromised_ds)
+    if compromised_ds:
+        integrity_message = f"{len(compromised_ds)} dataset(s) failed SHA-256 verification (HASH_MISMATCH)."
+    else:
+        integrity_message = chain_msg
+    integrity_score = 100 if integrity_valid else 0
+
+    if user_events:
+        source_score, source_details = score_source_reliability(user_events)
+        completeness_score, completeness_details = score_provenance_completeness(user_events)
+    else:
+        # Derive source & completeness scores strictly from the user's analyzed datasets
+        ds_assessments = [assess_dataset_trust(d, dependent_workflows=[]) for d in ds_dicts]
+        avg_source = sum(a["factors"]["source_identification"]["score"] for a in ds_assessments) / len(ds_assessments)
+        avg_comp = sum(a["factors"]["provenance_completeness"]["score"] for a in ds_assessments) / len(ds_assessments)
+        source_score = round(avg_source, 2)
+        completeness_score = round(avg_comp, 2)
+        source_details = {
+            "total_datasets": len(ds_dicts),
+            "verified_sources": sum(1 for d in ds_dicts if not d.get("is_integrity_compromised") and d.get("source_url")),
+            "deduction_reasons": [r for a in ds_assessments for r in a.get("deduction_reasons", [])][:6],
+        }
+        completeness_details = {
+            "total_events": len(verifications),
+            "complete_events": len(verifications),
+            "total_datasets": len(ds_dicts),
+        }
+
+    weighted_score = (
+        SOURCE_WEIGHT * source_score
+        + COMPLETENESS_WEIGHT * completeness_score
+        + INTEGRITY_WEIGHT * integrity_score
+    )
+    final_score = round(weighted_score, 2) if integrity_valid else round(min(weighted_score, 59.0), 2)
+    category = classify_trust(final_score, integrity_valid)
+
+    deduction_reasons = list(source_details.get("deduction_reasons", []))
+    if completeness_score < 100:
+        deduction_reasons.append(
+            f"Provenance completeness is {completeness_score}/100 ({completeness_details.get('complete_events', 0)}/{completeness_details.get('total_events', 0)} complete events)."
+        )
+    if not integrity_valid:
+        deduction_reasons.append(f"Integrity verification failed: {integrity_message}")
+
+    return {
+        "project": "ProofMesh",
+        "is_empty": False,
+        "assessment_time": datetime.now(timezone.utc).isoformat(),
+        "trust_score": final_score,
+        "trust_category": category,
+        "methodology_note": "Deterministic weighted provenance heuristic (T = 0.40S + 0.30P + 0.30I), calculated strictly from your workspace records.",
+        "weights": {
+            "source_reliability": SOURCE_WEIGHT,
+            "provenance_completeness": COMPLETENESS_WEIGHT,
+            "integrity_verification": INTEGRITY_WEIGHT,
+        },
+        "metrics": {
+            "source_reliability": {"score": source_score, "details": source_details},
+            "provenance_completeness": {"score": completeness_score, "details": completeness_details},
+            "integrity_verification": {
+                "score": integrity_score,
+                "verified": integrity_valid,
+                "message": integrity_message,
+            },
+        },
+        "deduction_reasons": deduction_reasons,
+        "warning": (
+            None
+            if integrity_valid
+            else "Integrity verification failed in your workspace. Trust score capped at 59 and category set to Low."
+        ),
+        "limitations": [
+            "Source identification does not prove factual reliability.",
+            "Completeness checks core provenance fields only.",
+            "Workspace trust reflects only datasets, workflows, and verification events owned by your account.",
         ],
     }
 

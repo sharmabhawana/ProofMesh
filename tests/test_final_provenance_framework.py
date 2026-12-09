@@ -14,6 +14,7 @@ Covers:
 
 import io
 import json
+import time
 import zipfile
 from pathlib import Path
 
@@ -22,7 +23,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import main
-from auth.auth_database import create_user, find_user_by_username
+from auth.auth_database import create_user, find_user_by_username, initialize_database
 from auth.security import create_access_token, hash_password
 from dataset_tools import compute_dataset_statistics
 from ml_experiment import (
@@ -449,7 +450,10 @@ def test_public_overview_no_telemetry_or_secrets():
 def test_google_oauth_verification_and_owner_admin_email(monkeypatch):
     monkeypatch.setenv("TESTING", "true")
     monkeypatch.setenv("GOOGLE_OAUTH_CLIENT_ID", "test-client-id.apps.googleusercontent.com")
-    monkeypatch.setenv("ADMIN_EMAIL", "owner_admin_test@proofmesh.local")
+    ts_g = int(time.time() * 1000)
+    reg_email = f"ordinary_google_user_{ts_g}@proofmesh.local"
+    owner_email = f"owner_admin_test_{ts_g}@proofmesh.local"
+    monkeypatch.setenv("ADMIN_EMAIL", owner_email)
 
     # 1. Standard user cannot access admin overview
     user_headers = _get_auth_headers()
@@ -475,10 +479,10 @@ def test_google_oauth_verification_and_owner_admin_email(monkeypatch):
         lambda token, req, aud: {
             "iss": "https://accounts.google.com",
             "aud": aud,
-            "email": "ordinary_google_user@proofmesh.local",
+            "email": reg_email,
             "email_verified": True,
             "name": "Regular User",
-            "sub": "google-sub-regular-456",
+            "sub": f"google-sub-regular-{ts_g}",
         },
     )
     r_reg = client.post(
@@ -494,10 +498,10 @@ def test_google_oauth_verification_and_owner_admin_email(monkeypatch):
         lambda token, req, aud: {
             "iss": "https://accounts.google.com",
             "aud": aud,
-            "email": "owner_admin_test@proofmesh.local",
+            "email": owner_email,
             "email_verified": True,
             "name": "Project Owner",
-            "sub": "google-sub-owner-123",
+            "sub": f"google-sub-owner-{ts_g}",
         },
     )
 
@@ -508,7 +512,7 @@ def test_google_oauth_verification_and_owner_admin_email(monkeypatch):
     assert r_google.status_code == 200, r_google.text
     owner_data = r_google.json()
     assert owner_data["user"]["role"] == "admin"
-    assert owner_data["user"]["email"] == "owner_admin_test@proofmesh.local"
+    assert owner_data["user"]["email"] == owner_email
 
     # 4. Authorized owner can access Admin Overview & real DB telemetry
     owner_headers = {"Authorization": f"Bearer {owner_data['access_token']}"}
@@ -523,3 +527,755 @@ def test_google_oauth_verification_and_owner_admin_email(monkeypatch):
     r_out = client.post("/api/auth/logout", headers=owner_headers)
     assert r_out.status_code == 200
     assert client.get("/api/auth/admin/overview", headers=owner_headers).status_code == 401
+
+
+def test_complete_email_and_remember_me_auth_journeys(monkeypatch):
+    import time
+    import jwt as pyjwt
+    from auth.auth_database import create_password_reset_token
+    from auth.security import resolve_jwt_secret
+
+    monkeypatch.setenv("TESTING", "true")
+    ts = int(time.time() * 1000)
+    uname = f"auth_journey_{ts}"
+    uemail = f"{uname}@proofmesh.local"
+    pw1 = "StrongPass@123!"
+    pw2 = "UpdatedPass@456!"
+
+    # 1. Weak passwords rejected (Pydantic 422 < 8 chars and 400 complexity check >= 8 chars)
+    r_short = client.post(
+        "/api/auth/register",
+        json={"username": uname, "email": uemail, "password": "weak", "full_name": "Journey User"},
+    )
+    assert r_short.status_code == 422
+    r_weak = client.post(
+        "/api/auth/register",
+        json={"username": uname, "email": uemail, "password": "weakpassword", "full_name": "Journey User"},
+    )
+    assert r_weak.status_code == 400
+
+    # 2. Valid registration succeeds
+    r_ok = client.post(
+        "/api/auth/register",
+        json={"username": uname, "email": uemail, "password": pw1, "full_name": "Journey User"},
+    )
+    assert r_ok.status_code == 201, r_ok.text
+    uid = r_ok.json()["user_id"]
+
+    # 3. Duplicate username and duplicate email rejected cleanly (no duplicate accounts)
+    r_dup_u = client.post(
+        "/api/auth/register",
+        json={"username": uname, "email": f"other_{ts}@proofmesh.local", "password": pw1, "full_name": "Dup U"},
+    )
+    assert r_dup_u.status_code == 409
+    r_dup_e = client.post(
+        "/api/auth/register",
+        json={"username": f"other_{ts}", "email": uemail, "password": pw1, "full_name": "Dup E"},
+    )
+    assert r_dup_e.status_code == 409
+
+    # 4. Sign in using username with remember_me=False (60-minute JWT)
+    r_login_u = client.post(
+        "/api/auth/login",
+        data={"username": uname, "password": pw1, "remember_me": "false"},
+    )
+    assert r_login_u.status_code == 200
+    d_short = r_login_u.json()
+    assert d_short["remember_me"] is False
+    assert d_short["expires_in_minutes"] == 60
+
+    # 5. Sign in using email with remember_me=True (7-day JWT)
+    r_login_e = client.post(
+        "/api/auth/login",
+        data={"username": uemail, "password": pw1, "remember_me": "true"},
+    )
+    assert r_login_e.status_code == 200
+    d_long = r_login_e.json()
+    assert d_long["remember_me"] is True
+    assert d_long["expires_in_minutes"] == 10080
+
+    secret = resolve_jwt_secret()
+    dec_short = pyjwt.decode(d_short["access_token"], secret, algorithms=["HS256"])
+    dec_long = pyjwt.decode(d_long["access_token"], secret, algorithms=["HS256"])
+    assert dec_long["exp"] > dec_short["exp"] + 3600
+
+    # 6. Forgot password + invalid/expired/valid reset token + login with new password
+    r_fp = client.post("/api/auth/forgot-password", json={"email": uemail})
+    assert r_fp.status_code == 200
+
+    r_bad_tok = client.post(
+        "/api/auth/reset-password",
+        json={"token": "invalid-reset-token-value-12345", "new_password": pw2},
+    )
+    assert r_bad_tok.status_code == 400
+
+    exp_tok = create_password_reset_token(uid, role_scope="user", expires_minutes=-5)
+    r_exp = client.post(
+        "/api/auth/reset-password",
+        json={"token": exp_tok, "new_password": pw2},
+    )
+    assert r_exp.status_code == 400
+
+    valid_tok = create_password_reset_token(uid, role_scope="user", expires_minutes=15)
+    r_rst = client.post(
+        "/api/auth/reset-password",
+        json={"token": valid_tok, "new_password": pw2},
+    )
+    assert r_rst.status_code == 200
+
+    # Old password fails, new password succeeds, and logout revokes token
+    assert client.post("/api/auth/login", data={"username": uemail, "password": pw1}).status_code == 401
+    r_new_login = client.post("/api/auth/login", data={"username": uemail, "password": pw2})
+    assert r_new_login.status_code == 200
+    new_hdrs = {"Authorization": f"Bearer {r_new_login.json()['access_token']}"}
+    assert client.get("/api/auth/me", headers=new_hdrs).status_code == 200
+    assert client.post("/api/auth/logout", headers=new_hdrs).status_code == 200
+    assert client.get("/api/auth/me", headers=new_hdrs).status_code == 401
+
+
+def test_google_oauth_account_linking_scenarios_abc(monkeypatch):
+    from google.oauth2 import id_token as google_id_token
+
+    initialize_database()
+    local_client = TestClient(main.app)
+    ts = int(time.time() * 1000)
+    monkeypatch.setenv("GOOGLE_OAUTH_CLIENT_ID", "proofmesh-test-client.apps.googleusercontent.com")
+
+    claims_box = {}
+
+    def fake_verify_oauth2_token(credential, request_obj, audience):
+        return claims_box["claims"]
+
+    monkeypatch.setattr(google_id_token, "verify_oauth2_token", fake_verify_oauth2_token)
+
+    # Scenario A: Brand new user signs in with Google -> creates google-backed user & empty workspace
+    sub_a = f"google-sub-{ts}-a"
+    email_a = f"guser_a_{ts}@gmail.com"
+    claims_box["claims"] = {
+        "iss": "https://accounts.google.com",
+        "aud": "proofmesh-test-client.apps.googleusercontent.com",
+        "email_verified": True,
+        "email": email_a,
+        "sub": sub_a,
+        "name": "Google User A",
+    }
+    r_a = local_client.post(
+        "/api/auth/google",
+        json={"credential": "x" * 32, "portal": "unified", "remember_me": True},
+    )
+    assert r_a.status_code == 200, r_a.text
+    d_a = r_a.json()
+    assert d_a["user"]["email"] == email_a
+    assert d_a["user"]["auth_provider"] == "google"
+    assert d_a["user"]["google_linked"] is True
+
+    # New Google user must have a completely isolated empty workspace
+    g_hdrs = {"Authorization": f"Bearer {d_a['access_token']}"}
+    assert local_client.get("/api/workflow-graph", headers=g_hdrs).json()["total_nodes"] == 0
+
+    # Scenario B: Existing Google user returns with same `sub`
+    r_b = local_client.post(
+        "/api/auth/google",
+        json={"credential": "y" * 32, "portal": "unified", "remember_me": False},
+    )
+    assert r_b.status_code == 200, r_b.text
+    assert r_b.json()["user"]["id"] == d_a["user"]["id"]
+
+    # Scenario C: Existing Email/Password user must confirm password before linking Google `sub`
+    pw_c = "LinkVerify#2026"
+    email_c = f"existing_c_{ts}@proofmesh.local"
+    r_reg = local_client.post(
+        "/api/auth/register",
+        json={
+            "username": f"existing_c_{ts}",
+            "email": email_c,
+            "password": pw_c,
+            "full_name": "Existing User C",
+        },
+    )
+    assert r_reg.status_code == 201, r_reg.text
+
+    sub_c = f"google-sub-{ts}-c"
+    claims_box["claims"] = {
+        "iss": "accounts.google.com",
+        "aud": "proofmesh-test-client.apps.googleusercontent.com",
+        "email_verified": True,
+        "email": email_c,
+        "sub": sub_c,
+        "name": "Existing User C",
+    }
+
+    # Without password -> 409 linking_required (never silent takeover)
+    r_need_link = local_client.post(
+        "/api/auth/google",
+        json={"credential": "z" * 32, "portal": "unified", "remember_me": True},
+    )
+    assert r_need_link.status_code == 409
+    assert r_need_link.json()["detail"]["linking_required"] is True
+
+    # Wrong password -> 401
+    r_wrong_pw = local_client.post(
+        "/api/auth/google",
+        json={"credential": "z" * 32, "portal": "unified", "remember_me": True, "link_password": "WrongPassword!99"},
+    )
+    assert r_wrong_pw.status_code == 401
+
+    # Valid password -> verifies ownership & binds `google_sub`
+    r_linked = local_client.post(
+        "/api/auth/google",
+        json={"credential": "z" * 32, "portal": "unified", "remember_me": True, "link_password": pw_c},
+    )
+    assert r_linked.status_code == 200, r_linked.text
+    assert r_linked.json()["user"]["google_linked"] is True
+
+    # Mismatched Google sub for same email -> blocked cleanly
+    claims_box["claims"]["sub"] = f"google-sub-{ts}-hijack"
+    r_diff_sub = local_client.post(
+        "/api/auth/google",
+        json={"credential": "z" * 32, "portal": "unified", "remember_me": True, "link_password": pw_c},
+    )
+    assert r_diff_sub.status_code == 409
+
+
+def test_strict_multi_user_data_and_graph_isolation(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    log_path = Path("provenance_logs.json")
+    chain_path = Path("provenance_integrity_chain.json")
+    log_backup = log_path.read_text(encoding="utf-8") if log_path.exists() else None
+    chain_backup = chain_path.read_text(encoding="utf-8") if chain_path.exists() else None
+
+    try:
+        initialize_database()
+        local_client = TestClient(main.app)
+        ts = int(time.time() * 1000)
+
+        # Unauthenticated access to telemetry/graph/impact endpoints is blocked
+        assert local_client.get("/api/workflow-graph").status_code == 401
+        assert local_client.get("/api/integrity-status").status_code == 401
+        assert local_client.get("/api/trust-score").status_code == 401
+        assert local_client.get("/api/impact-analysis?node_type=Dataset&node_id=any").status_code == 401
+
+        # Register and sign in User A and User B via real registration & login endpoints
+        def reg_and_login(uname, mail):
+            pw = "IsoTest#2026!"
+            r_r = local_client.post(
+                "/api/auth/register",
+                json={"username": uname, "email": mail, "password": pw, "full_name": uname},
+            )
+            assert r_r.status_code == 201, r_r.text
+            r_l = local_client.post(
+                "/api/auth/login",
+                data={"username": mail, "password": pw, "remember_me": "false"},
+            )
+            assert r_l.status_code == 200, r_l.text
+            return {"Authorization": f"Bearer {r_l.json()['access_token']}"}
+
+        hdrs_a = reg_and_login(f"iso_a_{ts}", f"iso_a_{ts}@proofmesh.local")
+        hdrs_b = reg_and_login(f"iso_b_{ts}", f"iso_b_{ts}@proofmesh.local")
+
+        # Helper check: freshly created user B must see a completely empty workspace
+        def assert_empty_workspace(hdrs):
+            g = local_client.get("/api/workflow-graph", headers=hdrs).json()
+            assert g["total_nodes"] == 0
+            assert g["nodes"] == []
+            assert g["is_empty"] is True
+
+            integ = local_client.get("/api/integrity-status", headers=hdrs).json()
+            assert integ["status"] == "NO_DATA"
+            assert integ["record_count"] == 0
+            assert integ["is_empty"] is True
+
+            tr = local_client.get("/api/trust-score", headers=hdrs).json()
+            assert tr["trust_score"] is None
+            assert tr["trust_category"] == "No Data"
+            assert tr["is_empty"] is True
+
+            assert local_client.get("/api/workflows", headers=hdrs).json() == []
+            assert local_client.get("/api/workflows/ledger/events", headers=hdrs).json() == []
+            assert local_client.get("/api/analyzer/datasets", headers=hdrs).json() == []
+            assert local_client.get("/api/ml/runs", headers=hdrs).json() == []
+            assert local_client.get("/api/reports", headers=hdrs).json() == []
+
+        assert_empty_workspace(hdrs_a)
+        assert_empty_workspace(hdrs_b)
+
+        # User A uploads a dataset, runs workflow, and generates a report
+        rows = [{"x": i, "y": i * 2.5} for i in range(40)]
+        csv_buf = io.StringIO()
+        pd.DataFrame(rows).to_csv(csv_buf, index=False)
+
+        up_a = local_client.post(
+            "/api/analyzer/upload-file",
+            headers=hdrs_a,
+            files={"file": ("iso_a.csv", csv_buf.getvalue().encode("utf-8"), "text/csv")},
+            data={"dataset_name": "Isolation A Dataset"},
+        )
+        assert up_a.status_code == 201, up_a.text
+        ds_a_id = up_a.json()["dataset_id"]
+
+        wf_a = local_client.post(
+            "/api/workflows/run",
+            headers=hdrs_a,
+            json={
+                "workflow_name": "User A Audit Workflow",
+                "task_description": "Summarize User A numeric statistics.",
+                "dataset_id": ds_a_id,
+            },
+        )
+        assert wf_a.status_code == 201, wf_a.text
+        wf_a_id = wf_a.json()["workflow_id"]
+        rep_a_id = wf_a.json()["report_id"]
+
+        # User A also creates an Upload Center record and trains an ML run
+        agent_events = [
+            {
+                "event_id": f"ev_a_{ts}",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "agent": "AgentA",
+                "event_type": "DECISION",
+                "output": "Approved",
+            }
+        ]
+        upl_a = local_client.post(
+            "/api/uploads",
+            headers=hdrs_a,
+            files={"file": ("agent_a.json", json.dumps(agent_events).encode("utf-8"), "application/json")},
+        )
+        assert upl_a.status_code == 201, upl_a.text
+        up_a_id = upl_a.json()["upload_id"]
+
+        ml_a = local_client.post(
+            "/api/ml/train-model",
+            headers=hdrs_a,
+            json={"dataset_id": ds_a_id, "target_column": "y", "n_estimators": 10},
+        )
+        assert ml_a.status_code == 201, ml_a.text
+        run_a_id = ml_a.json()["run_id"]
+
+        # User A sees their own graph, trust, integrity, and ledger events
+        g_a = local_client.get("/api/workflow-graph", headers=hdrs_a).json()
+        assert g_a["total_nodes"] > 0
+        assert g_a["is_empty"] is False
+        tr_a = local_client.get("/api/trust-score", headers=hdrs_a).json()
+        assert tr_a["trust_score"] is not None
+        assert len(local_client.get("/api/workflows/ledger/events", headers=hdrs_a).json()) > 0
+        assert any(u["upload_id"] == up_a_id for u in local_client.get("/api/uploads", headers=hdrs_a).json())
+
+        # User B STILL sees a completely empty workspace and is denied EVERY User A resource ID (read/modify/reupload/delete/ML/report/upload/admin)
+        assert_empty_workspace(hdrs_b)
+        assert local_client.get("/api/uploads", headers=hdrs_b).json() == []
+        assert local_client.get(f"/api/analyzer/datasets/{ds_a_id}", headers=hdrs_b).status_code == 403
+        assert local_client.delete(f"/api/analyzer/datasets/{ds_a_id}", headers=hdrs_b).status_code == 403
+        assert (
+            local_client.post(
+                f"/api/analyzer/datasets/{ds_a_id}/flag-integrity",
+                headers=hdrs_b,
+                json={"compromised": True, "reason": "Unauthorized attempt"},
+            ).status_code
+            == 403
+        )
+        assert (
+            local_client.post(
+                f"/api/analyzer/datasets/{ds_a_id}/reupload",
+                headers=hdrs_b,
+                files={"file": ("hijack.csv", csv_buf.getvalue().encode("utf-8"), "text/csv")},
+            ).status_code
+            == 403
+        )
+        assert local_client.get(f"/api/ml/datasets/{ds_a_id}/schema", headers=hdrs_b).status_code == 403
+        assert (
+            local_client.post(
+                "/api/ml/train-model",
+                headers=hdrs_b,
+                json={"dataset_id": ds_a_id, "target_column": "y", "n_estimators": 10},
+            ).status_code
+            == 403
+        )
+        assert (
+            local_client.post(
+                "/api/ml/predict",
+                headers=hdrs_b,
+                json={"run_id": run_a_id, "features": {"x": 5}},
+            ).status_code
+            == 403
+        )
+        assert local_client.get(f"/api/uploads/{up_a_id}", headers=hdrs_b).status_code == 403
+        assert local_client.get(f"/api/uploads/{up_a_id}/events", headers=hdrs_b).status_code == 403
+        assert local_client.get(f"/api/uploads/{up_a_id}/analysis", headers=hdrs_b).status_code == 403
+        assert local_client.get(f"/api/uploads/{up_a_id}/graph", headers=hdrs_b).status_code == 403
+        assert local_client.get(f"/api/uploads/{up_a_id}/integrity", headers=hdrs_b).status_code == 403
+        assert local_client.post(f"/api/uploads/{up_a_id}/register-graph", headers=hdrs_b).status_code == 403
+        assert local_client.delete(f"/api/uploads/{up_a_id}", headers=hdrs_b).status_code == 403
+        assert local_client.get(f"/api/workflows/{wf_a_id}", headers=hdrs_b).status_code == 403
+        assert local_client.get(f"/api/reports/{rep_a_id}/download", headers=hdrs_b).status_code == 403
+        assert (
+            local_client.post(
+                "/api/reports/provenance-manifest",
+                headers=hdrs_b,
+                json={"dataset_id": ds_a_id, "format": "json"},
+            ).status_code
+            == 404
+        )
+        assert (
+            local_client.get(
+                f"/api/impact-analysis?node_type=Dataset&node_id={ds_a_id}",
+                headers=hdrs_b,
+            ).status_code
+            == 400
+        )
+        # Normal users cannot access admin endpoints
+        assert local_client.get("/api/auth/admin/users", headers=hdrs_b).status_code == 403
+        assert local_client.get("/api/auth/admin/overview", headers=hdrs_b).status_code == 403
+
+        # Bidirectional check: User B uploads own dataset; User A cannot read, compare, or delete User B's dataset
+        up_b = local_client.post(
+            "/api/analyzer/upload-file",
+            headers=hdrs_b,
+            files={"file": ("iso_b.csv", csv_buf.getvalue().encode("utf-8"), "text/csv")},
+            data={"dataset_name": "Isolation B Dataset"},
+        )
+        assert up_b.status_code == 201, up_b.text
+        ds_b_id = up_b.json()["dataset_id"]
+
+        assert local_client.get(f"/api/analyzer/datasets/{ds_b_id}", headers=hdrs_a).status_code == 403
+        assert local_client.delete(f"/api/analyzer/datasets/{ds_b_id}", headers=hdrs_a).status_code == 403
+        assert (
+            local_client.post(
+                "/api/analyzer/compare",
+                headers=hdrs_a,
+                json={"dataset_id_a": ds_a_id, "dataset_id_b": ds_b_id},
+            ).status_code
+            == 403
+        )
+        a_dataset_ids = {d["dataset_id"] for d in local_client.get("/api/analyzer/datasets", headers=hdrs_a).json()}
+        assert ds_a_id in a_dataset_ids and ds_b_id not in a_dataset_ids
+    finally:
+        if log_backup is not None:
+            log_path.write_text(log_backup, encoding="utf-8")
+        if chain_backup is not None:
+            chain_path.write_text(chain_backup, encoding="utf-8")
+
+
+def test_neo4j_simulated_isolation_and_oauth_security_boundaries(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import jwt as pyjwt
+    from google.oauth2 import id_token as google_id_token
+    from auth.security import resolve_jwt_secret
+    from impact_analysis import load_graph
+
+    initialize_database()
+    local_client = TestClient(main.app)
+    ts = int(time.time() * 1000)
+
+    # 1. Expired JWT session rejected with HTTP 401
+    u_a = f"neo_a_{ts}"
+    u_b = f"neo_b_{ts}"
+    hdrs_a = _get_auth_headers(u_a, f"{u_a}@proofmesh.local")
+    hdrs_b = _get_auth_headers(u_b, f"{u_b}@proofmesh.local")
+    user_a = find_user_by_username(u_a)
+    user_b = find_user_by_username(u_b)
+
+    expired_tok = pyjwt.encode(
+        {
+            "sub": str(user_a["id"]),
+            "jti": f"exp_{ts}",
+            "iat": datetime.now(timezone.utc) - timedelta(hours=2),
+            "exp": datetime.now(timezone.utc) - timedelta(minutes=10),
+            "role": "user",
+        },
+        resolve_jwt_secret(),
+        algorithm="HS256",
+    )
+    assert local_client.get("/api/auth/me", headers={"Authorization": f"Bearer {expired_tok}"}).status_code == 401
+
+    # 2. Simulated Neo4j driver with Legacy Unowned Nodes + User A + User B nodes
+    csv_buf = io.StringIO()
+    pd.DataFrame([{"x": 1, "y": 2}, {"x": 2, "y": 4}]).to_csv(csv_buf, index=False)
+    up_a = local_client.post(
+        "/api/analyzer/upload-file",
+        headers=hdrs_a,
+        files={"file": ("neo_a.csv", csv_buf.getvalue().encode("utf-8"), "text/csv")},
+        data={"dataset_name": "Neo A"},
+    )
+    assert up_a.status_code == 201
+    ds_a_id = up_a.json()["dataset_id"]
+
+    class _FakeNeoSession:
+        def __init__(self, uid_a, uid_b, ds_a):
+            self.uid_a = uid_a
+            self.uid_b = uid_b
+            self.ds_a = ds_a
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def run(self, cypher):
+            if "MATCH (a)-[r]->(b)" in cypher:
+                return [
+                    {
+                        "source_element": "legacy_ds",
+                        "source_labels": ["Dataset"],
+                        "source_properties": {"dataset_id": "legacy_global_ds", "name": "Legacy Global"},
+                        "relationship": "USED_IN_WORKFLOW",
+                        "target_element": "legacy_wf",
+                        "target_labels": ["Workflow"],
+                        "target_properties": {"workflow_id": "legacy_global_wf", "name": "Legacy WF"},
+                    },
+                    {
+                        "source_element": "node_ds_a",
+                        "source_labels": ["Dataset"],
+                        "source_properties": {"dataset_id": self.ds_a, "name": "Neo A", "user_id": self.uid_a},
+                        "relationship": "INVOKED_TOOL",
+                        "target_element": "node_shared_tool",
+                        "target_labels": ["Tool"],
+                        "target_properties": {"tool_id": "dataset_analysis_tool", "name": "dataset_analysis_tool"},
+                    },
+                    {
+                        "source_element": "node_ds_b",
+                        "source_labels": ["Dataset"],
+                        "source_properties": {"dataset_id": "ds_b_owned", "name": "Neo B", "user_id": self.uid_b},
+                        "relationship": "INVOKED_TOOL",
+                        "target_element": "node_shared_tool",
+                        "target_labels": ["Tool"],
+                        "target_properties": {"tool_id": "dataset_analysis_tool", "name": "dataset_analysis_tool"},
+                    },
+                ]
+            return [
+                {
+                    "node_id": "legacy_ds",
+                    "labels": ["Dataset"],
+                    "properties": {"dataset_id": "legacy_global_ds", "name": "Legacy Global"},
+                },
+                {
+                    "node_id": "node_ds_a",
+                    "labels": ["Dataset"],
+                    "properties": {"dataset_id": self.ds_a, "name": "Neo A", "user_id": self.uid_a},
+                },
+                {
+                    "node_id": "node_ds_b",
+                    "labels": ["Dataset"],
+                    "properties": {"dataset_id": "ds_b_owned", "name": "Neo B", "user_id": self.uid_b},
+                },
+            ]
+
+    class _FakeNeoDriver:
+        def __init__(self, uid_a, uid_b, ds_a):
+            self.uid_a = uid_a
+            self.uid_b = uid_b
+            self.ds_a = ds_a
+
+        def session(self, **kwargs):
+            return _FakeNeoSession(self.uid_a, self.uid_b, self.ds_a)
+
+    fake_driver = _FakeNeoDriver(user_a["id"], user_b["id"], ds_a_id)
+
+    # Empty User B receives ZERO nodes even when Neo4j has legacy + User A data
+    nodes_b_empty, edges_b_empty = load_graph(fake_driver, user_id=user_b["id"], is_admin=False)
+    assert nodes_b_empty == {} and edges_b_empty == []
+
+    # User A receives ONLY User A's node (+ direct shared Tool), NEVER legacy or User B's nodes
+    nodes_a, edges_a = load_graph(fake_driver, user_id=user_a["id"], is_admin=False)
+    assert "node_ds_a" in nodes_a
+    assert "legacy_ds" not in nodes_a
+    assert "node_ds_b" not in nodes_a
+    assert all(e["source"] != "node_ds_b" and e["target"] != "legacy_wf" for e in edges_a)
+
+    # 3. Google OAuth misconfiguration & token claim validation boundaries
+    monkeypatch.delenv("GOOGLE_OAUTH_CLIENT_ID", raising=False)
+    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+    assert local_client.get("/api/auth/oauth/config").json()["google_enabled"] is False
+    assert (
+        local_client.post(
+            "/api/auth/google",
+            json={"credential": "k" * 32, "portal": "unified"},
+        ).status_code
+        == 503
+    )
+
+    monkeypatch.setenv("GOOGLE_OAUTH_CLIENT_ID", "proofmesh-audit.apps.googleusercontent.com")
+    # Unverified email -> 403
+    monkeypatch.setattr(
+        google_id_token,
+        "verify_oauth2_token",
+        lambda tok, req, aud: {
+            "iss": "https://accounts.google.com",
+            "aud": aud,
+            "email": f"unverified_{ts}@gmail.com",
+            "email_verified": False,
+            "sub": f"sub_unv_{ts}",
+        },
+    )
+    assert local_client.post("/api/auth/google", json={"credential": "k" * 32}).status_code == 403
+
+    # Invalid issuer -> 401
+    monkeypatch.setattr(
+        google_id_token,
+        "verify_oauth2_token",
+        lambda tok, req, aud: {
+            "iss": "https://evil-issuer.example",
+            "aud": aud,
+            "email": f"iss_{ts}@gmail.com",
+            "email_verified": True,
+            "sub": f"sub_iss_{ts}",
+        },
+    )
+    assert local_client.post("/api/auth/google", json={"credential": "k" * 32}).status_code == 401
+
+    # Missing sub -> 400
+    monkeypatch.setattr(
+        google_id_token,
+        "verify_oauth2_token",
+        lambda tok, req, aud: {
+            "iss": "https://accounts.google.com",
+            "aud": aud,
+            "email": f"nosub_{ts}@gmail.com",
+            "email_verified": True,
+        },
+    )
+    assert local_client.post("/api/auth/google", json={"credential": "k" * 32}).status_code == 400
+
+
+def test_admin_security_fail_closed_and_storage_persistence(tmp_path, monkeypatch):
+    import jwt as pyjwt
+    from auth.security import resolve_jwt_secret
+
+    initialize_database()
+    local_client = TestClient(main.app)
+    ts = int(time.time() * 1000)
+
+    # 1. Privilege-escalation fields in registration are ignored -> always 'user'
+    esc_uname = f"esc_{ts}"
+    esc_email = f"{esc_uname}@proofmesh.local"
+    esc_pw = "Escalate#2026!"
+    r_esc = local_client.post(
+        "/api/auth/register",
+        json={
+            "username": esc_uname,
+            "email": esc_email,
+            "password": esc_pw,
+            "full_name": "Attempt Escalation",
+            "role": "admin",
+            "is_admin": True,
+            "is_superuser": True,
+        },
+    )
+    assert r_esc.status_code == 201, r_esc.text
+    assert r_esc.json()["role"] == "user"
+
+    r_l = local_client.post("/api/auth/login", data={"username": esc_email, "password": esc_pw})
+    assert r_l.status_code == 200
+    assert r_l.json()["user"]["role"] == "user"
+    esc_hdrs = {"Authorization": f"Bearer {r_l.json()['access_token']}"}
+    assert local_client.get("/api/auth/admin/overview", headers=esc_hdrs).status_code == 403
+    assert local_client.get("/api/auth/admin/users", headers=esc_hdrs).status_code == 403
+
+    # 2. Forged JWT with role='admin' signed with wrong key is rejected (401)
+    forged = pyjwt.encode(
+        {"sub": str(r_l.json()["user"]["id"]), "role": "admin", "jti": f"forged_{ts}"},
+        "wrong-attacker-secret-key",
+        algorithm="HS256",
+    )
+    assert local_client.get("/api/auth/admin/overview", headers={"Authorization": f"Bearer {forged}"}).status_code == 401
+
+    # 3. Fail closed in production if ADMIN_EMAIL is unset (even for seeded default 'admin')
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.delenv("ADMIN_EMAIL", raising=False)
+    r_prod_adm = local_client.post(
+        "/api/auth/admin/login",
+        data={"username": "admin", "password": "AdminPass123!"},
+    )
+    assert r_prod_adm.status_code == 403
+
+    r_prod_unified = local_client.post(
+        "/api/auth/login",
+        data={"username": "admin", "password": "AdminPass123!"},
+    )
+    assert r_prod_unified.status_code == 200
+    assert r_prod_unified.json()["user"]["role"] == "user"
+    r_prod_ov = local_client.get(
+        "/api/auth/admin/overview",
+        headers={"Authorization": f"Bearer {r_prod_unified.json()['access_token']}"},
+    )
+    assert r_prod_ov.status_code == 403
+    assert "ADMIN_EMAIL" in r_prod_ov.json()["detail"]
+
+    # When ADMIN_EMAIL matches owner email in production, access succeeds cleanly
+    monkeypatch.setenv("ADMIN_EMAIL", "admin@proofmesh.local")
+    r_owner = local_client.post(
+        "/api/auth/admin/login",
+        data={"username": "admin", "password": "AdminPass123!"},
+    )
+    assert r_owner.status_code == 200
+    assert r_owner.json()["user"]["role"] == "admin"
+    assert (
+        local_client.get(
+            "/api/auth/admin/overview",
+            headers={"Authorization": f"Bearer {r_owner.json()['access_token']}"},
+        ).status_code
+        == 200
+    )
+
+    # 4. PROOFMESH_STORAGE_DIR persistence across analyzer, uploads, ML, reports, reupload & delete
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    disk_dir = (tmp_path / "render_disk").resolve()
+    monkeypatch.setenv("PROOFMESH_STORAGE_DIR", str(disk_dir))
+
+    rows = [{"x": i, "y": float(i * 3)} for i in range(30)]
+    csv_buf = io.StringIO()
+    pd.DataFrame(rows).to_csv(csv_buf, index=False)
+    raw_csv = csv_buf.getvalue().encode("utf-8")
+
+    up_ds = local_client.post(
+        "/api/analyzer/upload-file",
+        headers=esc_hdrs,
+        files={"file": ("persist_test.csv", raw_csv, "text/csv")},
+        data={"dataset_name": "Persistent Storage DS"},
+    )
+    assert up_ds.status_code == 201, up_ds.text
+    ds_info = up_ds.json()
+    ds_id = ds_info["dataset_id"]
+    stored_ds_path = Path(ds_info["storage_path"]).resolve()
+    assert stored_ds_path.exists()
+    assert stored_ds_path.is_relative_to(disk_dir)
+
+    # Train ML model -> artifact lands in PROOFMESH_STORAGE_DIR/ml_models
+    ml_res = local_client.post(
+        "/api/ml/train-model",
+        headers=esc_hdrs,
+        json={"dataset_id": ds_id, "target_column": "y", "n_estimators": 10},
+    )
+    assert ml_res.status_code == 201, ml_res.text
+    ml_artifact = Path(ml_res.json()["artifact_path"]).resolve()
+    assert ml_artifact.exists()
+    assert ml_artifact.is_relative_to(disk_dir / "ml_models")
+
+    # Generate PDF + JSON manifest -> saved in PROOFMESH_STORAGE_DIR/generated_reports & downloadable
+    rep_res = local_client.post(
+        "/api/reports/provenance-manifest",
+        headers=esc_hdrs,
+        json={"dataset_id": ds_id, "format": "both"},
+    )
+    assert rep_res.status_code == 201, rep_res.text
+    for rep in rep_res.json()["generated_reports"]:
+        rep_path = Path(rep["safe_file_reference"]).resolve()
+        assert rep_path.exists()
+        assert rep_path.is_relative_to(disk_dir / "generated_reports")
+        dl = local_client.get(f"/api/reports/{rep['report_id']}/download", headers=esc_hdrs)
+        assert dl.status_code == 200
+
+    # Incorrect reupload -> flags HASH_MISMATCH; clean deletion removes artifact from disk
+    bad_re = local_client.post(
+        f"/api/analyzer/datasets/{ds_id}/reupload",
+        headers=esc_hdrs,
+        files={"file": ("persist_test.csv", b"x,y\n1,9999\n", "text/csv")},
+    )
+    assert bad_re.status_code == 200
+    assert bad_re.json()["verification_status"] == "HASH_MISMATCH"
+    assert bad_re.json()["reupload_matched_original"] is False
+
+    del_res = local_client.delete(f"/api/analyzer/datasets/{ds_id}", headers=esc_hdrs)
+    assert del_res.status_code == 200
+    assert not stored_ds_path.exists()

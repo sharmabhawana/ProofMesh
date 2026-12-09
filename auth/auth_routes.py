@@ -15,17 +15,20 @@ import os
 import re
 import secrets
 from datetime import datetime, timezone, timedelta
+from typing import Optional
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel, Field
 
 from auth.auth_database import (
     create_user,
     find_user_by_email,
+    find_user_by_google_sub,
     find_user_by_username,
     find_user_by_username_or_email,
+    link_google_account,
     list_users,
     update_user_status,
     revoke_token,
@@ -61,6 +64,8 @@ from auth.security import (
     oauth2_scheme,
     resolve_jwt_secret,
     JWT_ALGORITHM,
+    ACCESS_TOKEN_EXPIRE_MINUTES,
+    REMEMBER_ME_TOKEN_EXPIRE_MINUTES,
 )
 
 from auth.email_service import send_password_reset_email
@@ -92,6 +97,8 @@ def public_user(user):
         "full_name": user_dict.get("full_name") or user_dict["username"],
         "role": user_dict["role"],
         "is_active": bool(user_dict["is_active"]),
+        "auth_provider": user_dict.get("auth_provider") or "email",
+        "google_linked": bool(user_dict.get("google_linked")),
         "created_at": str(user_dict.get("created_at", "")),
     }
 
@@ -193,6 +200,7 @@ def register_user(data: RegisterRequest, request: Request):
 def login_user(
     request: Request,
     form_data: OAuth2PasswordRequestForm = Depends(),
+    remember_me: bool = Form(default=False),
 ):
     """
     Authenticate user via OAuth2 password grant.
@@ -252,20 +260,28 @@ def login_user(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Access Restricted: Account '{user['username']}' is an Administrator. Please use the Admin Portal tab to sign in.",
             )
-    elif is_owner_admin(dict(user)):
+    user_payload = dict(user)
+    if user_payload["role"] == "admin" and not is_owner_admin(user_payload):
+        # Fail closed / downgrade non-owner admin rows on unified login
+        user_payload["role"] = "user"
+    elif is_owner_admin(user_payload):
         record_admin_audit_log(
             action="ADMIN_LOGIN_SUCCESS",
-            actor_user_id=user["id"],
-            actor_email=user["email"],
+            actor_user_id=user_payload["id"],
+            actor_email=user_payload["email"],
             ip_address=client_ip,
         )
 
-    token = create_access_token(user["id"], role=user["role"])
+    remember_flag = isinstance(remember_me, bool) and remember_me
+    ttl_minutes = REMEMBER_ME_TOKEN_EXPIRE_MINUTES if remember_flag else ACCESS_TOKEN_EXPIRE_MINUTES
+    token = create_access_token(user_payload["id"], role=user_payload["role"], expires_minutes=ttl_minutes)
 
     return {
         "access_token": token,
         "token_type": "bearer",
-        "user": public_user(user)
+        "remember_me": remember_flag,
+        "expires_in_minutes": ttl_minutes,
+        "user": public_user(user_payload)
     }
 
 
@@ -273,26 +289,28 @@ def login_user(
 def login_admin(
     request: Request,
     form_data: OAuth2PasswordRequestForm = Depends(),
+    remember_me: bool = Form(default=False),
 ):
     """
     Dedicated Admin Portal login endpoint: strictly requires role='admin'.
     Rejects ordinary user accounts with HTTP 403.
     """
     form_data.scopes = ["admin"]
-    return login_user(request=request, form_data=form_data)
+    return login_user(request=request, form_data=form_data, remember_me=remember_me)
 
 
 @router.post("/user/login")
 def login_standard_user(
     request: Request,
     form_data: OAuth2PasswordRequestForm = Depends(),
+    remember_me: bool = Form(default=False),
 ):
     """
     Dedicated User Portal login endpoint: strictly requires role='user'.
     Rejects administrator accounts with HTTP 403, advising them to use the Admin Portal.
     """
     form_data.scopes = ["user"]
-    return login_user(request=request, form_data=form_data)
+    return login_user(request=request, form_data=form_data, remember_me=remember_me)
 
 
 @router.post("/logout")
@@ -385,6 +403,8 @@ def admin_update_user(
 class GoogleAuthRequest(BaseModel):
     credential: str = Field(min_length=20)
     portal: str = Field(default="unified", pattern="^(user|admin|unified)$")
+    remember_me: bool = Field(default=False)
+    link_password: Optional[str] = Field(default=None, max_length=128)
 
 
 def _resolve_google_client_id() -> str:
@@ -455,30 +475,76 @@ def google_oauth_login(data: GoogleAuthRequest, request: Request):
     if not email:
         raise HTTPException(status_code=400, detail="Google token did not include an email address.")
 
+    google_sub = str(idinfo.get("sub") or "").strip()
+    if not google_sub:
+        raise HTTPException(status_code=400, detail="Google token did not include a stable subject identifier (sub).")
+
     full_name = (idinfo.get("name") or email.split("@")[0]).strip()[:100]
     owner_emails = get_configured_admin_emails()
     is_configured_owner = bool(owner_emails and email in owner_emails)
 
-    user = find_user_by_email(email)
-    if not user:
-        local_part = re.sub(r"[^a-zA-Z0-9_.-]", "_", email.split("@")[0])[:32] or "user"
-        candidate = local_part
-        if len(candidate) < 3:
-            candidate = f"{candidate}_pm"
-        if find_user_by_username(candidate):
-            candidate = f"{candidate[:36]}_{secrets.token_hex(4)}"
+    # Scenario B: Existing Google-linked account matched cleanly by immutable Google `sub`
+    user = find_user_by_google_sub(google_sub)
 
-        # Unguessable placeholder ensures password grant cannot log into OAuth-created accounts
-        oauth_placeholder_hash = f"oauth:google:{secrets.token_hex(32)}"
-        assigned_role = "admin" if is_configured_owner else "user"
-        create_user(
-            username=candidate,
-            email=email,
-            password_hash=oauth_placeholder_hash,
-            role=assigned_role,
-            full_name=full_name,
-        )
-        user = find_user_by_email(email)
+    if not user:
+        existing_by_email = find_user_by_email(email)
+        if existing_by_email:
+            # Guard against account hijacking or switching Google subjects silently
+            if existing_by_email.google_sub and existing_by_email.google_sub != google_sub:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This email address is already linked to a different Google account.",
+                )
+
+            # Scenario C: Existing Email/Password user without Google linked yet — require password verification
+            if not data.link_password:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "linking_required",
+                        "linking_required": True,
+                        "email": email,
+                        "message": "An account with this email already exists. Enter your existing ProofMesh password to confirm linking Google Sign-In.",
+                    },
+                )
+
+            if not verify_password(data.link_password, existing_by_email["password_hash"]):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Incorrect ProofMesh password. Cannot link Google Sign-In without verifying existing account ownership.",
+                )
+
+            link_google_account(existing_by_email["id"], google_sub, full_name=full_name)
+            record_admin_audit_log(
+                action="OAUTH_GOOGLE_LINKED",
+                actor_user_id=existing_by_email["id"],
+                actor_email=email,
+                ip_address=client_ip,
+                details={"provider": "google"},
+            )
+            user = find_user_by_google_sub(google_sub)
+        else:
+            # Scenario A: Brand new user — auto-create isolated empty workspace bound to `google_sub`
+            local_part = re.sub(r"[^a-zA-Z0-9_.-]", "_", email.split("@")[0])[:32] or "user"
+            candidate = local_part
+            if len(candidate) < 3:
+                candidate = f"{candidate}_pm"
+            if find_user_by_username(candidate):
+                candidate = f"{candidate[:36]}_{secrets.token_hex(4)}"
+
+            # Unguessable placeholder ensures password grant cannot log into Google-only accounts
+            oauth_placeholder_hash = f"oauth:google:{secrets.token_hex(32)}"
+            assigned_role = "admin" if is_configured_owner else "user"
+            create_user(
+                username=candidate,
+                email=email,
+                password_hash=oauth_placeholder_hash,
+                role=assigned_role,
+                full_name=full_name,
+                google_sub=google_sub,
+                auth_provider="google",
+            )
+            user = find_user_by_google_sub(google_sub)
 
     if not user or not user.get("is_active"):
         raise HTTPException(
@@ -509,7 +575,8 @@ def google_oauth_login(data: GoogleAuthRequest, request: Request):
         # Downgrade non-owner admin rows safely on unified login if ADMIN_EMAIL changed
         user_dict["role"] = "user"
 
-    token = create_access_token(user_dict["id"], role=user_dict["role"])
+    ttl_minutes = REMEMBER_ME_TOKEN_EXPIRE_MINUTES if data.remember_me else ACCESS_TOKEN_EXPIRE_MINUTES
+    token = create_access_token(user_dict["id"], role=user_dict["role"], expires_minutes=ttl_minutes)
     record_admin_audit_log(
         action="OAUTH_GOOGLE_LOGIN",
         actor_user_id=user_dict["id"],
@@ -520,6 +587,8 @@ def google_oauth_login(data: GoogleAuthRequest, request: Request):
     return {
         "access_token": token,
         "token_type": "bearer",
+        "remember_me": bool(data.remember_me),
+        "expires_in_minutes": ttl_minutes,
         "user": public_user(user_dict),
     }
 

@@ -24,10 +24,12 @@ const api = axios.create({
   timeout: 30000,
 });
 
-// Request interceptor: inject JWT token if available
+// Request interceptor: inject JWT token from persistent or session storage
 api.interceptors.request.use(
   (config) => {
-    const token = localStorage.getItem("proofmesh_token");
+    const token =
+      localStorage.getItem("proofmesh_token") ||
+      sessionStorage.getItem("proofmesh_token");
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
@@ -41,10 +43,15 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response && error.response.status === 401) {
-      // Clear token if invalid or expired
-      const hadToken = !!localStorage.getItem("proofmesh_token");
+      // Clear token across both storage scopes if invalid or expired
+      const hadToken = !!(
+        localStorage.getItem("proofmesh_token") ||
+        sessionStorage.getItem("proofmesh_token")
+      );
       localStorage.removeItem("proofmesh_token");
       localStorage.removeItem("proofmesh_user");
+      sessionStorage.removeItem("proofmesh_token");
+      sessionStorage.removeItem("proofmesh_user");
       if (hadToken) {
         window.dispatchEvent(new CustomEvent("proofmesh-auth-expired"));
       }

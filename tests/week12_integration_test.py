@@ -85,8 +85,16 @@ def check_endpoint(name, path):
         try:
             from fastapi.testclient import TestClient
             from main import app
+            from auth.auth_database import find_user_by_username, initialize_database
+            from auth.security import create_access_token
+            initialize_database()
             tc = TestClient(app)
-            res = tc.get(path)
+            admin_user = find_user_by_username("admin")
+            hdrs = {}
+            if admin_user:
+                tok = create_access_token(admin_user["id"], role="admin")
+                hdrs = {"Authorization": f"Bearer {tok}"}
+            res = tc.get(path, headers=hdrs)
             data = res.json()
             print(f"HTTP Status (via in-process ASGI test): {res.status_code}")
             if name == "Workflow Graph" and isinstance(data, dict):

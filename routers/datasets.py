@@ -89,13 +89,15 @@ def generate_synthetic_dataset(
     if request.save_to_upload_center:
         upload_id = f"upl_{uuid.uuid4().hex[:12]}"
         safe_filename = f"synthetic_{request.profile}_{upload_id}.json"
-        dest_path = UPLOAD_DIR / safe_filename
+        storage_root = get_storage_root()
+        storage_root.mkdir(parents=True, exist_ok=True)
+        dest_path = storage_root / safe_filename
 
         with open(dest_path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
 
         # Also store normalized events in standard upload events path
-        events_filepath = UPLOAD_DIR / f"{upload_id}_events.json"
+        events_filepath = storage_root / f"{upload_id}_events.json"
         with open(events_filepath, "w", encoding="utf-8") as ef:
             json.dump(data.get("events", []), ef, indent=2)
 

@@ -36,6 +36,14 @@ def get_storage_root() -> Path:
     return Path(os.getenv("PROOFMESH_STORAGE_DIR", "uploads_storage"))
 
 
+def get_reports_dir() -> Path:
+    """Resolve configurable persistent directory for generated JSON/PDF reports."""
+    base = os.getenv("PROOFMESH_STORAGE_DIR", "").strip()
+    target = (Path(base) / "generated_reports") if base else Path("generated_reports")
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
 def resolve_storage_path(raw_path: Optional[str], subdir: Optional[str] = None) -> Optional[Path]:
     """Locate a stored file across original relative path or configured storage root."""
     if not raw_path:
@@ -79,6 +87,8 @@ class User(Base):
         server_default="1",
     )
     full_name = Column(String(100), nullable=True)
+    google_sub = Column(String(128), nullable=True, unique=True, index=True)
+    auth_provider = Column(String(32), nullable=False, default="email", server_default="email")
     created_at = Column(
         DateTime(timezone=True),
         nullable=False,
@@ -109,6 +119,8 @@ class User(Base):
             "role": self.role,
             "is_active": 1 if self.is_active else 0,
             "full_name": self.full_name or self.username,
+            "auth_provider": getattr(self, "auth_provider", None) or "email",
+            "google_linked": bool(getattr(self, "google_sub", None)),
             "created_at": str(self.created_at) if self.created_at else "",
         }
 
@@ -116,6 +128,8 @@ class User(Base):
         """Enable dict-like access: user['id'], user['role'], user['password_hash'], etc."""
         if key == "password_hash":
             return self.password_hash
+        if key == "google_sub":
+            return self.google_sub
         d = self.to_dict()
         if key in d:
             return d[key]

@@ -464,6 +464,7 @@ class Neo4jProvenanceLoader:
         tool_id: str,
         evidence_summary: str,
         decision_summary: str,
+        owner_user_id: Optional[int] = None,
     ):
         """
         Connect Dataset -> Workflow -> Tool -> Evidence -> Decision in Neo4j
@@ -473,16 +474,20 @@ class Neo4jProvenanceLoader:
         decision_id = f"decision_{workflow_id}"
         query = """
         MERGE (d:Dataset {dataset_id: $dataset_id})
+        SET d.user_id = COALESCE($user_id, d.user_id)
         MERGE (w:Workflow {workflow_id: $workflow_id})
         SET w.name = $workflow_name,
-            w.status = 'completed'
+            w.status = 'completed',
+            w.user_id = COALESCE($user_id, w.user_id)
         MERGE (t:Tool {tool_id: $tool_id})
         SET t.name = $tool_id
         MERGE (e:Evidence {evidence_id: $evidence_id})
-        SET e.content = $evidence_summary
+        SET e.content = $evidence_summary,
+            e.user_id = COALESCE($user_id, e.user_id)
         MERGE (dec:Decision {decision_id: $decision_id})
         SET dec.description = $decision_summary,
-            dec.status = 'RECORDED'
+            dec.status = 'RECORDED',
+            dec.user_id = COALESCE($user_id, dec.user_id)
 
         MERGE (d)-[:USED_IN_WORKFLOW]->(w)
         MERGE (w)-[:USED_DATASET]->(d)
@@ -502,6 +507,7 @@ class Neo4jProvenanceLoader:
                 evidence_summary=str(evidence_summary or "")[:300],
                 decision_id=decision_id,
                 decision_summary=str(decision_summary or "")[:300],
+                user_id=owner_user_id,
             )
 
     # ========================================================

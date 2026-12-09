@@ -66,15 +66,15 @@ export function AuthProvider({ children }) {
     };
   }, [checkAuth]);
 
-  const login = async (email, password, portal = "user") => {
-    const data = await authService.login(email, password, portal);
+  const login = async (email, password, portal = "unified", rememberMe = false) => {
+    const data = await authService.login(email, password, portal, rememberMe);
     setToken(data.access_token);
     setUser(data.user);
     return data;
   };
 
-  const googleLogin = async (credential, portal = "user") => {
-    const data = await authService.googleLogin(credential, portal);
+  const googleLogin = async (credential, portal = "unified", rememberMe = true, linkPassword = null) => {
+    const data = await authService.googleLogin(credential, portal, rememberMe, linkPassword);
     setToken(data.access_token);
     setUser(data.user);
     return data;

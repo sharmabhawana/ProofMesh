@@ -33,6 +33,7 @@ from universal_analyzer import (
     compute_sha256,
     create_tampered_copy_from_dataset,
     extract_dataset_profile,
+    get_analyzer_storage_dir,
     register_dataset_lifecycle_in_neo4j,
 )
 
@@ -75,7 +76,9 @@ def _persist_analysis_result(
 ) -> Dict[str, Any]:
     """Persist DatasetRecord + VerificationEventRecord to PostgreSQL and register Neo4j chain."""
     event_id = f"vev_{uuid.uuid4().hex[:12]}"
-    neo_ok, neo_msg = register_dataset_lifecycle_in_neo4j(analysis, event_id=event_id)
+    analysis_for_graph = dict(analysis)
+    analysis_for_graph["user_id"] = user_id
+    neo_ok, neo_msg = register_dataset_lifecycle_in_neo4j(analysis_for_graph, event_id=event_id)
 
     with get_db_session() as session:
         rec = DatasetRecord(
@@ -367,8 +370,8 @@ async def reupload_missing_dataset_file(
         if rec.user_id != current_user["id"] and current_user["role"] != "admin":
             raise HTTPException(status_code=403, detail="Access denied.")
 
-        ANALYZER_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
-        dest_path = ANALYZER_STORAGE_DIR / f"{rec.dataset_id}_{filename}"
+        storage_dir = get_analyzer_storage_dir()
+        dest_path = storage_dir / f"{rec.dataset_id}_{filename}"
         with open(dest_path, "wb") as f:
             f.write(content)
 
@@ -420,6 +423,7 @@ async def reupload_missing_dataset_file(
         session.add(ev)
         session.flush()
         d_dict = rec.to_dict()
+        d_dict["user_id"] = rec.user_id
         d_dict["explanation"] = explanation
         d_dict["reupload_matched_original"] = matched_original
 
@@ -445,8 +449,12 @@ def delete_analyzed_dataset(
         resolved = resolve_storage_path(rec.storage_path, subdir="analyzer_datasets")
         if resolved and resolved.exists() and resolved.is_file():
             try:
-                allowed_dir = ANALYZER_STORAGE_DIR.resolve()
-                if str(resolved.resolve()).startswith(str(allowed_dir)):
+                allowed_dirs = (
+                    get_analyzer_storage_dir().resolve(),
+                    ANALYZER_STORAGE_DIR.resolve(),
+                )
+                resolved_real = resolved.resolve()
+                if any(resolved_real.is_relative_to(d) for d in allowed_dirs):
                     resolved.unlink(missing_ok=True)
             except Exception:
                 pass
@@ -497,6 +505,7 @@ def set_dataset_integrity_state(
         session.add(ev)
         session.flush()
         d_dict = rec.to_dict()
+        d_dict["user_id"] = rec.user_id
         d_dict["explanation"] = req.reason
 
     neo_ok, neo_msg = register_dataset_lifecycle_in_neo4j(d_dict, event_id=event_id)
@@ -533,12 +542,10 @@ def get_analyzed_dataset_detail(
             raise HTTPException(status_code=403, detail="Access denied.")
 
         dataset_dict = rec.to_dict()
-        events = (
-            session.query(VerificationEventRecord)
-            .filter(VerificationEventRecord.dataset_id == dataset_id)
-            .order_by(VerificationEventRecord.created_at.desc())
-            .all()
-        )
+        ev_query = session.query(VerificationEventRecord).filter(VerificationEventRecord.dataset_id == dataset_id)
+        if current_user["role"] != "admin":
+            ev_query = ev_query.filter(VerificationEventRecord.user_id == current_user["id"])
+        events = ev_query.order_by(VerificationEventRecord.created_at.desc()).all()
         ev_list = [e.to_dict() for e in events]
 
         # Find workflows referencing this dataset

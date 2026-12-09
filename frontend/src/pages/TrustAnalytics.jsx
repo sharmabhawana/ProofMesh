@@ -25,6 +25,7 @@ export default function TrustAnalytics({
   isLoading,
   error,
   onRefresh,
+  onNavigate,
 }) {
   const [datasets, setDatasets] = useState([]);
   const [selectedDsId, setSelectedDsId] = useState("");
@@ -79,8 +80,9 @@ export default function TrustAnalytics({
     );
   }
 
+  const isEmptyWorkspace = Boolean(trustData?.is_empty || trustData?.trust_score == null);
   const trustScore = trustData?.trust_score ?? 0;
-  const category = trustData?.trust_category || "Low";
+  const category = trustData?.trust_category || (isEmptyWorkspace ? "No Data" : "Low");
   const metrics = trustData?.metrics || {};
   const weights = trustData?.weights || {
     source_reliability: 0.4,
@@ -140,6 +142,42 @@ export default function TrustAnalytics({
           ProofMesh quantifies autonomous AI trust using a multi-factor provenance model. Scores reflect trace completeness, explicit source attribution, and SHA-256 chain verification.
         </p>
       </div>
+
+      {isEmptyWorkspace && (
+        <div
+          className="panel"
+          style={{
+            padding: "22px 24px",
+            borderRadius: "14px",
+            border: "1px dashed rgba(37, 99, 235, 0.35)",
+            background: "rgba(37, 99, 235, 0.06)",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "14px",
+          }}
+        >
+          <div>
+            <h3 style={{ fontSize: "16px", fontWeight: 700, margin: "0 0 4px", color: "var(--text)" }}>
+              No Trust Assessment Data Yet
+            </h3>
+            <p style={{ fontSize: "13px", color: "var(--muted)", margin: 0 }}>
+              {trustData?.message || "Upload a dataset or execute an AI workflow to generate your workspace's verifiable trust score."}
+            </p>
+          </div>
+          {onNavigate && (
+            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+              <button type="button" className="button button-primary" onClick={() => onNavigate("analyzer")}>
+                Analyze First Dataset
+              </button>
+              <button type="button" className="button button-secondary" onClick={() => onNavigate("create-workflow")}>
+                Create AI Workflow
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Top Row: Gauge + Formula Breakdown */}
       <div className="responsive-grid-auto">

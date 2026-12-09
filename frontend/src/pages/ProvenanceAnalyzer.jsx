@@ -295,21 +295,37 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
       <div className="responsive-split-2">
         {/* Left: Three Ingestion Methods */}
         <div className="panel" style={{ padding: "20px" }}>
-          <div style={{ display: "flex", gap: "6px", marginBottom: "16px", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", gap: "8px", marginBottom: "12px", flexWrap: "wrap" }}>
             {[
-              { id: "upload", label: "A. Upload File", icon: UploadCloud },
-              { id: "url", label: "B. Online URL", icon: Globe },
-              { id: "compare_url", label: "C. File + URL", icon: GitCompare },
-            ].map(({ id, label, icon: Icon }) => (
+              {
+                id: "upload",
+                label: "1. Upload a Dataset",
+                hint: "Upload a CSV, JSON, JSONL, TXT, or ZIP dataset from your computer to compute its SHA-256 fingerprint and create a verifiable provenance record.",
+                icon: UploadCloud,
+              },
+              {
+                id: "url",
+                label: "2. Analyze Online Source",
+                hint: "Provide an HTTPS dataset URL to fetch it via SSRF-protected inspection, hash its bytes, and record observed origin metadata.",
+                icon: Globe,
+              },
+              {
+                id: "compare_url",
+                label: "3. Compare File with Source",
+                hint: "Compare a local dataset file byte-for-byte against an authoritative online reference URL to verify authenticity and detect tampering.",
+                icon: GitCompare,
+              },
+            ].map(({ id, label, hint, icon: Icon }) => (
               <button
                 key={id}
                 type="button"
+                title={hint}
                 onClick={() => {
                   setInputTab(id);
                   setError(null);
                 }}
                 className={inputTab === id ? "button button-primary" : "button button-secondary"}
-                style={{ fontSize: "12px", padding: "7px 12px" }}
+                style={{ fontSize: "12.5px", padding: "8px 13px" }}
               >
                 <Icon size={14} />
                 <span>{label}</span>
@@ -317,11 +333,31 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
             ))}
           </div>
 
+          <div
+            style={{
+              padding: "10px 12px",
+              borderRadius: "8px",
+              background: "var(--panel-soft)",
+              border: "1px solid var(--border)",
+              fontSize: "12px",
+              color: "var(--muted)",
+              lineHeight: 1.5,
+              marginBottom: "14px",
+            }}
+          >
+            {inputTab === "upload" &&
+              "Upload a local dataset file to compute its SHA-256 fingerprint, extract schema statistics, and register an isolated provenance chain in your workspace."}
+            {inputTab === "url" &&
+              "Fetch an online dataset directly through ProofMesh's SSRF-protected verifier to record its resolved URL, retrieval timestamp, and SHA-256 fingerprint."}
+            {inputTab === "compare_url" &&
+              "Provide both a local file and an online source URL to test whether your file matches the online reference byte-for-byte (HASH_MATCH vs HASH_MISMATCH)."}
+          </div>
+
           <form onSubmit={handleSubmitAnalysis} style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
             {(inputTab === "upload" || inputTab === "compare_url") && (
               <div>
                 <label style={{ display: "block", fontSize: "12px", fontWeight: 650, marginBottom: "4px" }}>
-                  Dataset File (CSV, JSON, JSONL, TXT, ZIP · Max 25 MB) *
+                  Local Dataset File (CSV, JSON, JSONL, TXT, ZIP · Max 25 MB) *
                 </label>
                 <input
                   type="file"
@@ -335,7 +371,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
             {(inputTab === "url" || inputTab === "compare_url") && (
               <div>
                 <label style={{ display: "block", fontSize: "12px", fontWeight: 650, marginBottom: "4px" }}>
-                  Online Source URL (SSRF-Protected HTTP/HTTPS) *
+                  Authoritative Dataset URL (HTTP/HTTPS) *
                 </label>
                 <input
                   type="url"
@@ -346,6 +382,10 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                 />
               </div>
             )}
+
+            <div style={{ fontSize: "11px", fontWeight: 700, letterSpacing: "0.04em", color: "var(--muted)", textTransform: "uppercase", marginTop: "4px" }}>
+              Optional Provenance Metadata
+            </div>
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
               <div>
@@ -459,9 +499,23 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
         <div className="panel" style={{ padding: "20px" }}>
           <h3 style={{ margin: "0 0 12px" }}>Provenance &amp; Evidence Inspector</h3>
           {!activeResult ? (
-            <p style={{ color: "var(--muted)", fontSize: "13px" }}>
-              Upload a dataset file or analyze an online URL on the left to inspect cryptographic metadata and provenance evidence.
-            </p>
+            <div
+              style={{
+                padding: "28px 18px",
+                borderRadius: "10px",
+                border: "1px dashed var(--border)",
+                background: "var(--panel-soft)",
+                textAlign: "center",
+              }}
+            >
+              <FileSearch size={28} style={{ color: "var(--muted)", marginBottom: "8px" }} />
+              <div style={{ fontSize: "14px", fontWeight: 700, color: "var(--text)", marginBottom: "6px" }}>
+                Ready for Dataset Inspection
+              </div>
+              <p style={{ color: "var(--muted)", fontSize: "12.5px", margin: 0, lineHeight: 1.55 }}>
+                Select one of the three methods on the left — upload a local dataset, analyze an online source URL, or compare both — to generate your SHA-256 fingerprint and provenance report.
+              </p>
+            </div>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
               <div

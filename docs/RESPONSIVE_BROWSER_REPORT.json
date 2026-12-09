@@ -103,6 +103,26 @@
       "page": "register",
       "viewport": "1366x768",
       "ok": true
+    },
+    {
+      "page": "forgot-password",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "forgot-password",
+      "viewport": "1366x768",
+      "ok": true
+    },
+    {
+      "page": "reset-password",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "reset-password",
+      "viewport": "1366x768",
+      "ok": true
     }
   ],
   "private_pages_checked": [
@@ -167,6 +187,81 @@
       "ok": true
     },
     {
+      "page": "upload",
+      "viewport": "320x640",
+      "ok": true
+    },
+    {
+      "page": "upload",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "upload",
+      "viewport": "1366x768",
+      "ok": true
+    },
+    {
+      "page": "history",
+      "viewport": "320x640",
+      "ok": true
+    },
+    {
+      "page": "history",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "history",
+      "viewport": "1366x768",
+      "ok": true
+    },
+    {
+      "page": "workflow",
+      "viewport": "320x640",
+      "ok": true
+    },
+    {
+      "page": "workflow",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "workflow",
+      "viewport": "1366x768",
+      "ok": true
+    },
+    {
+      "page": "agent-explorer",
+      "viewport": "320x640",
+      "ok": true
+    },
+    {
+      "page": "agent-explorer",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "agent-explorer",
+      "viewport": "1366x768",
+      "ok": true
+    },
+    {
+      "page": "sources",
+      "viewport": "320x640",
+      "ok": true
+    },
+    {
+      "page": "sources",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "sources",
+      "viewport": "1366x768",
+      "ok": true
+    },
+    {
       "page": "integrity",
       "viewport": "320x640",
       "ok": true
@@ -227,17 +322,32 @@
       "ok": true
     },
     {
-      "page": "history",
+      "page": "health",
       "viewport": "320x640",
       "ok": true
     },
     {
-      "page": "history",
+      "page": "health",
       "viewport": "375x812",
       "ok": true
     },
     {
-      "page": "history",
+      "page": "health",
+      "viewport": "1366x768",
+      "ok": true
+    },
+    {
+      "page": "settings",
+      "viewport": "320x640",
+      "ok": true
+    },
+    {
+      "page": "settings",
+      "viewport": "375x812",
+      "ok": true
+    },
+    {
+      "page": "settings",
       "viewport": "1366x768",
       "ok": true
     },
@@ -266,14 +376,32 @@
     "public_no_admin_hint": true,
     "mobile_drawer_320": true,
     "mobile_drawer_375": true,
-    "login_no_admin_tab": true,
-    "private_route_redirected_to_login": true,
+    "login_two_choices_visible": true,
+    "login_no_outdated_return_links": true,
+    "logo_navigates_home": true,
+    "register_two_choices_visible": true,
+    "register_mismatch_rejected": true,
+    "register_email_ui_ok": true,
+    "remember_unchecked_uses_session_only": true,
+    "refresh_preserves_session": true,
     "normal_user_no_admin_sidebar": true,
     "normal_user_admin_blocked": true,
+    "logout_clears_storage": true,
+    "remember_checked_uses_local_storage": true,
     "owner_admin_sidebar_visible": true
   },
   "functional_checks": {
-    "analyzer_csv_upload_ok": true
+    "theme_toggle_works": true,
+    "new_user_empty_overview": true,
+    "new_user_empty_graph": true,
+    "analyzer_tabs_redesigned": true,
+    "analyzer_csv_upload_ok": true,
+    "tamper_demo_ok": true,
+    "manifest_generation_ok": true,
+    "ai_workflow_dataset_ok": true,
+    "ml_train_generic_ok": true,
+    "workflow_history_loaded": true,
+    "admin_console_loaded": true
   },
   "browser": "msedge 158.0.4370.61"
 }

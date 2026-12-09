@@ -1208,6 +1208,7 @@ def register_dataset_source_in_neo4j(
     agent_id: Optional[str] = None,
     workflow_id: Optional[str] = None,
     neo4j_loader_instance=None,
+    user_id: Optional[int] = None,
 ) -> Tuple[bool, str]:
     """
     Register Universal (:DataSource), (:Dataset), or (:DerivedDataset) nodes in Neo4j
@@ -1234,6 +1235,7 @@ def register_dataset_source_in_neo4j(
     license_str = verification_record.get("license", "Not Specified")
     version = verification_record.get("dataset_version", "v1.0")
     retrieval_method = verification_record.get("retrieval_method", "UPLOAD")
+    owner_user_id = user_id if user_id is not None else verification_record.get("user_id")
     now_iso = datetime.now(timezone.utc).isoformat()
 
     loader = neo4j_loader_instance
@@ -1251,7 +1253,8 @@ def register_dataset_source_in_neo4j(
             s.source_type = $source_type,
             s.source_url = $source_url,
             s.license = $license,
-            s.registered_at = $registered_at
+            s.registered_at = $registered_at,
+            s.user_id = COALESCE($user_id, s.user_id)
 
         MERGE (d:Dataset {dataset_id: $dataset_id})
         SET d.name = $name,
@@ -1260,7 +1263,8 @@ def register_dataset_source_in_neo4j(
             d.verification_status = $status,
             d.version = $version,
             d.retrieval_method = $retrieval_method,
-            d.verified_at = $registered_at
+            d.verified_at = $registered_at,
+            d.user_id = COALESCE($user_id, d.user_id)
 
         MERGE (d)-[:PROVIDED_BY]->(s)
         MERGE (d)-[:ORIGINATED_FROM]->(s)
@@ -1283,6 +1287,7 @@ def register_dataset_source_in_neo4j(
                 version=version,
                 retrieval_method=retrieval_method,
                 registered_at=now_iso,
+                user_id=owner_user_id,
             )
 
             # Link to Agent if provided

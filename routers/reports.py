@@ -16,7 +16,16 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from auth.models import DatasetRecord, MLTrainingRun, Report, VerificationEventRecord, Workflow
+from auth.models import (
+    DatasetRecord,
+    MLTrainingRun,
+    Report,
+    VerificationEventRecord,
+    Workflow,
+    get_reports_dir,
+    get_storage_root,
+    resolve_storage_path,
+)
 from auth.db_session import get_db_session
 from auth.security import get_current_user
 from impact_analysis import analyze
@@ -25,15 +34,19 @@ from report_generator import (
     write_json_manifest,
     write_pdf_manifest,
 )
-from trust_assessment import assess_dataset_trust, assess_trust
+from trust_assessment import assess_dataset_trust, assess_user_trust
 
 router = APIRouter(prefix="/api/reports", tags=["Reports"])
 
-ALLOWED_STORAGE_ROOTS = [
-    Path("generated_reports").resolve(),
-    Path("trust_reports").resolve(),
-    Path("impact_reports").resolve(),
-]
+
+def _get_allowed_report_roots() -> list[Path]:
+    return [
+        get_reports_dir().resolve(),
+        (get_storage_root() / "generated_reports").resolve(),
+        Path("generated_reports").resolve(),
+        Path("trust_reports").resolve(),
+        Path("impact_reports").resolve(),
+    ]
 
 
 @router.get("", response_model=List[dict])
@@ -70,12 +83,11 @@ def download_report(
                 detail="Access denied: You do not own this report.",
             )
 
-        file_path = Path(rep.safe_file_reference).resolve()
+        resolved_ref = resolve_storage_path(rep.safe_file_reference, subdir="generated_reports")
+        file_path = resolved_ref.resolve()
 
         # Path traversal guard: verify file resides within allowed directories
-        is_safe = any(
-            str(file_path).startswith(str(root)) for root in ALLOWED_STORAGE_ROOTS
-        )
+        is_safe = any(file_path.is_relative_to(root) for root in _get_allowed_report_roots())
         if not is_safe:
             raise HTTPException(
                 status_code=403,
@@ -145,12 +157,12 @@ def generate_provenance_manifest(
 
         events = []
         if target_ds_id:
-            ev_recs = (
-                session.query(VerificationEventRecord)
-                .filter(VerificationEventRecord.dataset_id == target_ds_id)
-                .order_by(VerificationEventRecord.created_at.desc())
-                .all()
+            ev_query = session.query(VerificationEventRecord).filter(
+                VerificationEventRecord.dataset_id == target_ds_id
             )
+            if current_user["role"] != "admin":
+                ev_query = ev_query.filter(VerificationEventRecord.user_id == user_id)
+            ev_recs = ev_query.order_by(VerificationEventRecord.created_at.desc()).all()
             events = [e.to_dict() for e in ev_recs]
 
         wf_query = session.query(Workflow)
@@ -168,12 +180,10 @@ def generate_provenance_manifest(
 
         ml_runs = []
         if target_ds_id:
-            ml_recs = (
-                session.query(MLTrainingRun)
-                .filter(MLTrainingRun.dataset_id == target_ds_id)
-                .order_by(MLTrainingRun.trained_at.desc())
-                .all()
-            )
+            ml_query = session.query(MLTrainingRun).filter(MLTrainingRun.dataset_id == target_ds_id)
+            if current_user["role"] != "admin":
+                ml_query = ml_query.filter(MLTrainingRun.user_id == user_id)
+            ml_recs = ml_query.order_by(MLTrainingRun.trained_at.desc()).all()
             ml_runs = [r.to_dict() for r in ml_recs]
 
     if ds_dict:
@@ -184,7 +194,10 @@ def generate_provenance_manifest(
             impact_rep = None
     else:
         try:
-            trust_rep = assess_trust()
+            trust_rep = assess_user_trust(
+                user_id=user_id,
+                is_admin=(current_user.get("role") == "admin"),
+            )
         except Exception:
             trust_rep = None
         impact_rep = None
@@ -198,7 +211,7 @@ def generate_provenance_manifest(
         impact_report=impact_rep,
     )
 
-    reports_dir = Path("generated_reports")
+    reports_dir = get_reports_dir()
     slug = target_ds_id or f"system_{uuid.uuid4().hex[:8]}"
     created_reports = []
     now_dt = datetime.now(timezone.utc)

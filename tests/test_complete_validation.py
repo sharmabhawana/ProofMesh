@@ -211,24 +211,27 @@ def run_complete_validation() -> bool:
     c1_pass = (res_c1.status_code == 200 and res_c1.json().get("status") == "healthy")
     record_test("C1_system_health_endpoint", c1_pass, f"HTTP {res_c1.status_code}, status={res_c1.json().get('status')}")
 
+    admin_hdrs = {"Authorization": f"Bearer {admin_token}"}
+
     # 2. Workflow graph
-    res_c2 = client.get("/api/workflow-graph")
+    res_c2 = client.get("/api/workflow-graph", headers=admin_hdrs)
     c2_pass = (res_c2.status_code == 200 and res_c2.json().get("total_nodes", 0) > 0)
     record_test("C2_workflow_graph_neo4j", c2_pass, f"HTTP {res_c2.status_code}, {res_c2.json().get('total_nodes')} nodes, {res_c2.json().get('total_relationships')} relationships.")
 
     # 3. Integrity status
-    res_c3 = client.get("/api/integrity-status")
+    res_c3 = client.get("/api/integrity-status", headers=admin_hdrs)
     c3_pass = (res_c3.status_code == 200 and res_c3.json().get("status") == "PASS")
     record_test("C3_integrity_status_sha256", c3_pass, f"HTTP {res_c3.status_code}, verified={res_c3.json().get('integrity_verified')}, tampering={res_c3.json().get('tampering_detected')}")
 
     # 4. Trust score
-    res_c4 = client.get("/api/trust-score")
+    res_c4 = client.get("/api/trust-score", headers=admin_hdrs)
     c4_pass = (res_c4.status_code == 200 and "trust_score" in res_c4.json())
     record_test("C4_trust_score_assessment", c4_pass, f"HTTP {res_c4.status_code}, Score={res_c4.json().get('trust_score')}, Category={res_c4.json().get('trust_category')}")
 
     # 5. Impact analysis
     res_c5 = client.get(
         "/api/impact-analysis",
+        headers=admin_hdrs,
         params={"node_type": "DataSource", "node_id": "controlled_proofmesh_knowledge_base", "unreliable": False, "check_integrity": True}
     )
     c5_pass = (res_c5.status_code == 200 and "affected_decisions" in res_c5.json())
@@ -242,7 +245,7 @@ def run_complete_validation() -> bool:
     # 1. Passwords not in plain text in database
     with get_connection() as conn:
         rows = conn.execute("SELECT password_hash FROM users").fetchall()
-        all_hashed = all(str(r[0]).startswith("pbkdf2:") or str(r[0]).startswith("$") for r in rows)
+        all_hashed = all(str(r[0]).startswith("pbkdf2:") or str(r[0]).startswith("$") or str(r[0]).startswith("oauth:") for r in rows)
     record_test("E1_passwords_never_plaintext", all_hashed, "All database password entries are cryptographic digests (PBKDF2/Argon2/BCrypt).")
 
     # 2. Password hashes not returned to frontend

@@ -82,6 +82,7 @@ def resolve_jwt_secret() -> str:
 JWT_SECRET_KEY = resolve_jwt_secret()
 JWT_ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60
+REMEMBER_ME_TOKEN_EXPIRE_MINUTES = 7 * 24 * 60
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
@@ -179,14 +180,15 @@ def verify_password(plain: str, stored: str) -> bool:
 # JWT TOKEN HANDLING
 # ============================================================
 
-def create_access_token(user_id, role: str = None) -> str:
+def create_access_token(user_id, role: str = None, expires_minutes: int | None = None) -> str:
     """Create a signed JWT access token for the given user ID with unique JTI and role claim."""
     now = datetime.now(timezone.utc)
+    ttl = expires_minutes if isinstance(expires_minutes, int) and expires_minutes > 0 else ACCESS_TOKEN_EXPIRE_MINUTES
     payload = {
         "sub": str(user_id),
         "jti": secrets.token_hex(16),
         "iat": now,
-        "exp": now + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+        "exp": now + timedelta(minutes=ttl),
     }
     if role:
         payload["role"] = role
@@ -302,20 +304,30 @@ def is_owner_admin(user: dict) -> bool:
     - User must be active and possess role == 'admin'.
     - When ADMIN_EMAIL is configured in the server environment, the user's
       email MUST strictly match one of the configured owner addresses.
+    - In production (ENVIRONMENT=production), fail CLOSED if ADMIN_EMAIL is missing.
     """
     if not user or user.get("role") != "admin" or not user.get("is_active", True):
         return False
     configured = get_configured_admin_emails()
     if configured:
         return (user.get("email") or "").strip().lower() in configured
+    env_mode = os.getenv("ENVIRONMENT", "development").strip().lower()
+    if env_mode == "production":
+        return False
     return True
 
 
 def require_admin(current_user=Depends(get_current_user)):
     """FastAPI dependency: require verified owner administrator role."""
     if not is_owner_admin(current_user):
+        configured = get_configured_admin_emails()
+        env_mode = os.getenv("ENVIRONMENT", "development").strip().lower()
+        if env_mode == "production" and not configured:
+            detail = "Administrator access is disabled in production: set ADMIN_EMAIL to authorize the owner account."
+        else:
+            detail = "Administrator access required: owner authorization missing."
         raise HTTPException(
             status_code=403,
-            detail="Administrator access required: owner authorization missing.",
+            detail=detail,
         )
     return current_user

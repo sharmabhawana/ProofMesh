@@ -54,7 +54,7 @@ def test_dns_failure_handling_and_ledger_protection(isolated_db, preserve_proven
     assert verify_saved_chain() is True, "Post-condition: integrity chain must STILL be valid after network error"
 
     # Verify via API endpoint as well
-    res_integrity = client.get("/api/integrity-status")
+    res_integrity = client.get("/api/integrity-status", headers=headers)
     assert res_integrity.status_code == 200
     integ_data = res_integrity.json()
     assert integ_data["status"] == "PASS"

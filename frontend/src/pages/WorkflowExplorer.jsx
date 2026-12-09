@@ -16,6 +16,7 @@ export default function WorkflowExplorer({
   error,
   onRefresh,
   onNavigateToImpact,
+  onNavigate,
 }) {
   const [selectedNode, setSelectedNode] = useState(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -195,16 +196,67 @@ export default function WorkflowExplorer({
           transition: "grid-template-columns 0.25s ease",
         }}
       >
-        {/* Interactive React Flow Canvas */}
+        {/* Interactive React Flow Canvas or Clean Empty Workspace State */}
         <div style={{ position: "relative" }}>
-          <WorkflowGraph
-            nodes={filteredNodes}
-            relationships={filteredRelationships}
-            selectedNodeId={selectedNode?.id}
-            onSelectNode={setSelectedNode}
-            searchQuery={searchQuery}
-            height="620px"
-          />
+          {(!workflowData?.nodes || workflowData.nodes.length === 0) ? (
+            <div
+              className="panel"
+              style={{
+                padding: "56px 24px",
+                borderRadius: "14px",
+                border: "1px dashed var(--border)",
+                background: "var(--panel)",
+                textAlign: "center",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: "12px",
+              }}
+            >
+              <div style={{ fontSize: "17px", fontWeight: 750, color: "var(--text)" }}>
+                No Provenance Graph Records Yet
+              </div>
+              <p style={{ fontSize: "13px", color: "var(--muted)", maxWidth: 480, margin: 0, lineHeight: 1.55 }}>
+                Your Provenance Explorer shows only datasets, workflows, and verification events from your own workspace. Upload your first dataset or create an AI workflow to generate a verifiable provenance lineage.
+              </p>
+              <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", marginTop: "6px" }}>
+                {onNavigate && (
+                  <>
+                    <button
+                      type="button"
+                      className="button button-primary"
+                      onClick={() => onNavigate("analyzer")}
+                    >
+                      Upload Dataset
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-secondary"
+                      onClick={() => onNavigate("create-workflow")}
+                    >
+                      Create Workflow
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={onRefresh}
+                >
+                  Refresh Graph
+                </button>
+              </div>
+            </div>
+          ) : (
+            <WorkflowGraph
+              nodes={filteredNodes}
+              relationships={filteredRelationships}
+              selectedNodeId={selectedNode?.id}
+              onSelectNode={setSelectedNode}
+              searchQuery={searchQuery}
+              height="620px"
+            />
+          )}
         </div>
 
         {/* Right-Side Node Details Inspector */}

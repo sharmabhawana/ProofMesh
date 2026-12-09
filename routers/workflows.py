@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from auth.models import DatasetRecord, Report, Workflow, resolve_storage_path
+from auth.models import DatasetRecord, Report, Workflow, get_reports_dir, resolve_storage_path
 from auth.db_session import get_db_session
 from auth.security import get_current_user
 from provenance_logger import ProvenanceLogger
@@ -141,6 +141,7 @@ def execute_workflow(
                 "integration": "LangChain",
                 "workflow_id": workflow_id,
                 "operator": current_user["username"],
+                "user_id": user_id,
                 "dataset_id": dataset_context["dataset_id"] if dataset_context else None,
             },
         )
@@ -153,6 +154,7 @@ def execute_workflow(
                 "model": model_name if api_key else "deterministic-fallback",
                 "provider": provider_name,
                 "workflow_id": workflow_id,
+                "user_id": user_id,
                 "dataset_id": dataset_context["dataset_id"] if dataset_context else None,
             },
         )
@@ -178,6 +180,7 @@ def execute_workflow(
                     "verification_status": dataset_context["verification_status"],
                     "is_integrity_compromised": dataset_context["is_integrity_compromised"],
                     "workflow_id": workflow_id,
+                    "user_id": user_id,
                 },
             )
 
@@ -203,6 +206,7 @@ def execute_workflow(
                     "verification_status": dataset_context["verification_status"],
                     "status": "CAPTURED",
                     "workflow_id": workflow_id,
+                    "user_id": user_id,
                 },
             )
             llm_context_block = (
@@ -234,6 +238,7 @@ def execute_workflow(
                     "source": "Controlled ProofMesh Knowledge Base",
                     "status": "CAPTURED",
                     "workflow_id": workflow_id,
+                    "user_id": user_id,
                 },
             )
             llm_context_block = f"Context Evidence: {evidence_text}"
@@ -273,6 +278,7 @@ def execute_workflow(
                 "model": model_name,
                 "status": "SUCCESS",
                 "workflow_id": workflow_id,
+                "user_id": user_id,
                 "dataset_id": dataset_context["dataset_id"] if dataset_context else None,
             },
         )
@@ -287,6 +293,7 @@ def execute_workflow(
             metadata={
                 "stage": "Validation",
                 "workflow_id": workflow_id,
+                "user_id": user_id,
                 "dataset_id": dataset_context["dataset_id"] if dataset_context else None,
             },
         )
@@ -298,6 +305,7 @@ def execute_workflow(
             metadata={
                 "status": "RECORDED",
                 "workflow_id": workflow_id,
+                "user_id": user_id,
                 "dataset_id": dataset_context["dataset_id"] if dataset_context else None,
                 "dataset_hash": dataset_context["sha256_hash"] if dataset_context else None,
             },
@@ -317,7 +325,7 @@ def execute_workflow(
             loader = Neo4jProvenanceLoader()
             loader.verify_connection()
             loader.ensure_constraints()
-            loader.process_events(loader.load_events())
+            loader.process_events(logger.events if logger.events else loader.load_events())
             if dataset_context:
                 loader.link_dataset_workflow_decision(
                     dataset_id=dataset_context["dataset_id"],
@@ -326,6 +334,7 @@ def execute_workflow(
                     tool_id=primary_tool,
                     evidence_summary=evidence_text,
                     decision_summary=output_text[:250],
+                    owner_user_id=user_id,
                 )
         except Exception as neo_err:
             neo4j_status = f"offline ({str(neo_err)})"
@@ -376,7 +385,7 @@ def execute_workflow(
     # 6. Generate and save Report artifact
     report_id = f"rep_{uuid.uuid4().hex[:12]}"
     report_filename = f"{workflow_id}_provenance_report.json"
-    report_filepath = REPORTS_DIR / report_filename
+    report_filepath = get_reports_dir() / report_filename
 
     report_content = {
         "report_id": report_id,
@@ -484,7 +493,7 @@ def list_user_workflows(
 def get_live_provenance_ledger_events(
     current_user: dict = Depends(get_current_user),
 ):
-    """Return recorded observable provenance events from the active JSON ledger."""
+    """Return recorded observable provenance events scoped strictly to the authenticated user."""
     log_path = Path("provenance_logs.json")
     if not log_path.exists():
         return []
@@ -493,10 +502,43 @@ def get_live_provenance_ledger_events(
             events = json.load(f)
         if not isinstance(events, list):
             return []
+
+        user_id = current_user["id"]
+        is_admin = current_user.get("role") == "admin"
+
+        owned_workflow_ids = set()
+        owned_dataset_ids = set()
+        if not is_admin:
+            with get_db_session() as session:
+                owned_workflow_ids = {
+                    row[0]
+                    for row in session.query(Workflow.workflow_id)
+                    .filter(Workflow.user_id == user_id)
+                    .all()
+                }
+                owned_dataset_ids = {
+                    row[0]
+                    for row in session.query(DatasetRecord.dataset_id)
+                    .filter(DatasetRecord.user_id == user_id)
+                    .all()
+                }
+
         normalized = []
         for idx, ev in enumerate(events):
             if not isinstance(ev, dict):
                 continue
+            meta = ev.get("metadata") if isinstance(ev.get("metadata"), dict) else {}
+            if not is_admin:
+                ev_uid = meta.get("user_id")
+                ev_wf = meta.get("workflow_id")
+                ev_ds = meta.get("dataset_id")
+                belongs = (
+                    (ev_uid is not None and str(ev_uid) == str(user_id))
+                    or (ev_wf and ev_wf in owned_workflow_ids)
+                    or (ev_ds and ev_ds in owned_dataset_ids)
+                )
+                if not belongs:
+                    continue
             item = dict(ev)
             item.setdefault("sequence", idx + 1)
             normalized.append(item)

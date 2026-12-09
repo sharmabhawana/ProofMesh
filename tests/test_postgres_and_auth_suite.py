@@ -312,7 +312,7 @@ def run_postgres_and_auth_suite(require_live_postgres: bool = False) -> tuple[in
     with get_db_session() as s:
         db_users = s.query(User).all()
         for u in db_users:
-            if not (u.password_hash.startswith("pbkdf2:") or u.password_hash.startswith("$argon2") or u.password_hash.startswith("$2b$")):
+            if not (u.password_hash.startswith("pbkdf2:") or u.password_hash.startswith("$argon2") or u.password_hash.startswith("$2b$") or u.password_hash.startswith("oauth:")):
                 all_hashes_secure = False
                 break
 
@@ -353,25 +353,26 @@ def run_postgres_and_auth_suite(require_live_postgres: bool = False) -> tuple[in
     else:
         report("api_health_endpoint", "FAIL", f"HTTP {r_health.status_code}")
 
-    r_graph = client.get("/api/workflow-graph")
+    admin_hdrs = {"Authorization": f"Bearer {admin_token}"}
+    r_graph = client.get("/api/workflow-graph", headers=admin_hdrs)
     if r_graph.status_code == 200 and "nodes" in r_graph.json():
         report("neo4j_provenance_graph", "PASS", f"HTTP 200, {len(r_graph.json()['nodes'])} nodes returned.")
     else:
         report("neo4j_provenance_graph", "FAIL", f"HTTP {r_graph.status_code}")
 
-    r_integ = client.get("/api/integrity-status")
+    r_integ = client.get("/api/integrity-status", headers=admin_hdrs)
     if r_integ.status_code == 200 and r_integ.json().get("integrity_verified") is True:
         report("sha256_provenance_integrity", "PASS", "HTTP 200, Hash chain intact, no tampering detected.")
     else:
         report("sha256_provenance_integrity", "FAIL", f"HTTP {r_integ.status_code}: {r_integ.text}")
 
-    r_trust = client.get("/api/trust-score")
+    r_trust = client.get("/api/trust-score", headers=admin_hdrs)
     if r_trust.status_code == 200 and "trust_score" in r_trust.json():
         report("trust_assessment_engine", "PASS", f"HTTP 200, Score={r_trust.json()['trust_score']}")
     else:
         report("trust_assessment_engine", "FAIL", f"HTTP {r_trust.status_code}")
 
-    r_impact = client.get("/api/impact-analysis?node_type=DataSource&node_id=controlled_proofmesh_knowledge_base")
+    r_impact = client.get("/api/impact-analysis?node_type=DataSource&node_id=controlled_proofmesh_knowledge_base", headers=admin_hdrs)
     if r_impact.status_code == 200 and ("affected_decisions" in r_impact.json() or "downstream_nodes" in r_impact.json()):
         report("impact_analysis_engine", "PASS", f"HTTP 200, Downstream nodes: {len(r_impact.json().get('downstream_nodes', []))}")
     else:

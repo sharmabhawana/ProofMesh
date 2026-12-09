@@ -20,7 +20,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel
 
-from auth.models import Upload, Report, get_storage_root, resolve_storage_path
+from auth.models import Upload, Report, get_reports_dir, get_storage_root, resolve_storage_path
 from auth.db_session import get_db_session
 from auth.security import get_current_user
 from source_traceability import (
@@ -178,7 +178,9 @@ async def upload_agent_data(
     upload_id = f"upl_{uuid.uuid4().hex[:12]}"
     user_id = current_user["id"]
     safe_filename = f"{upload_id}_{filename}"
-    storage_path = UPLOAD_STORAGE_DIR / safe_filename
+    storage_root = get_storage_root()
+    storage_root.mkdir(parents=True, exist_ok=True)
+    storage_path = storage_root / safe_filename
 
     # Save original uploaded file safely
     with open(storage_path, "wb") as f:
@@ -209,7 +211,7 @@ async def upload_agent_data(
     )
 
     # Attempt safe Neo4j registration for Dataset and DataSource nodes
-    neo_ok, neo_msg = register_dataset_source_in_neo4j(source_verification, upload_id)
+    neo_ok, neo_msg = register_dataset_source_in_neo4j(source_verification, upload_id, user_id=user_id)
 
     # Parse and normalize events
     raw_events = []
@@ -268,13 +270,15 @@ async def upload_agent_data(
     }
 
     # Save parsed normalized events to storage
-    events_filepath = UPLOAD_STORAGE_DIR / f"{upload_id}_events.json"
+    storage_root = get_storage_root()
+    storage_root.mkdir(parents=True, exist_ok=True)
+    events_filepath = storage_root / f"{upload_id}_events.json"
     with open(events_filepath, "w", encoding="utf-8") as ef:
         json.dump(normalized_events, ef, indent=2)
 
     # Save validation report
     report_id = f"rep_{uuid.uuid4().hex[:12]}"
-    report_filepath = REPORTS_DIR / f"{upload_id}_validation_report.json"
+    report_filepath = get_reports_dir() / f"{upload_id}_validation_report.json"
     with open(report_filepath, "w", encoding="utf-8") as rf:
         json.dump(val_summary, rf, indent=2)
 
@@ -370,15 +374,17 @@ def get_upload_events(
         storage_ref = upload.storage_reference
         filename = upload.original_filename or "upload.json"
 
-    events_filepath = UPLOAD_STORAGE_DIR / f"{upload_id}_events.json"
+    events_filepath = resolve_storage_path(f"{upload_id}_events.json") or (get_storage_root() / f"{upload_id}_events.json")
     if events_filepath.exists():
         with open(events_filepath, "r", encoding="utf-8") as f:
             return json.load(f)
 
     # Fallback: recover events from raw storage_reference if _events.json is missing
-    if storage_ref and Path(storage_ref).exists():
+    resolved_storage = resolve_storage_path(storage_ref)
+    if resolved_storage and resolved_storage.exists():
+        storage_ref_path = resolved_storage
         try:
-            with open(storage_ref, "r", encoding="utf-8") as rf:
+            with open(storage_ref_path, "r", encoding="utf-8") as rf:
                 raw_data = json.load(rf)
                 events = []
                 if isinstance(raw_data, dict) and "events" in raw_data:
@@ -388,18 +394,22 @@ def get_upload_events(
 
                 if events:
                     # Cache normalized events file
-                    with open(events_filepath, "w", encoding="utf-8") as ef:
+                    target_events_path = get_storage_root() / f"{upload_id}_events.json"
+                    target_events_path.parent.mkdir(parents=True, exist_ok=True)
+                    with open(target_events_path, "w", encoding="utf-8") as ef:
                         json.dump(events, ef, indent=2)
                     return events
         except Exception:
             # Try raw parsing if file wasn't clean JSON
             try:
-                with open(storage_ref, "rb") as rf:
+                with open(storage_ref_path, "rb") as rf:
                     content = rf.read()
                 raw_events = parse_events_from_content(content, filename)
                 normalized = [normalize_event(ev, idx, upload_id) for idx, ev in enumerate(raw_events)]
                 if normalized:
-                    with open(events_filepath, "w", encoding="utf-8") as ef:
+                    target_events_path = get_storage_root() / f"{upload_id}_events.json"
+                    target_events_path.parent.mkdir(parents=True, exist_ok=True)
+                    with open(target_events_path, "w", encoding="utf-8") as ef:
                         json.dump(normalized, ef, indent=2)
                     return normalized
             except Exception:
@@ -424,7 +434,7 @@ def get_upload_analysis(
 
         summary = upload.to_dict().get("validation_summary") or {}
 
-    events_filepath = UPLOAD_STORAGE_DIR / f"{upload_id}_events.json"
+    events_filepath = resolve_storage_path(f"{upload_id}_events.json") or (get_storage_root() / f"{upload_id}_events.json")
     events = []
     if events_filepath.exists():
         with open(events_filepath, "r", encoding="utf-8") as f:
@@ -537,7 +547,7 @@ def register_upload_to_neo4j(
             val["github_verification"] = trace
             val["source_traceability"] = trace
 
-        neo_ok, neo_msg = register_dataset_source_in_neo4j(trace, upload_id)
+        neo_ok, neo_msg = register_dataset_source_in_neo4j(trace, upload_id, user_id=upload.user_id)
         val["neo4j_registration"] = {
             "registered": neo_ok,
             "message": neo_msg,
@@ -574,7 +584,7 @@ def get_upload_graph(
         agent_name = upload.original_filename.split(".")[0]
         val_summary = upload.to_dict().get("validation_summary") or {}
 
-    events_filepath = UPLOAD_STORAGE_DIR / f"{upload_id}_events.json"
+    events_filepath = resolve_storage_path(f"{upload_id}_events.json") or (get_storage_root() / f"{upload_id}_events.json")
     if not events_filepath.exists():
         return {"nodes": [], "edges": []}
 
@@ -741,14 +751,16 @@ def delete_upload_record(
         if upload.user_id != current_user["id"] and current_user["role"] != "admin":
             raise HTTPException(status_code=403, detail="Access denied.")
 
-        allowed_root = UPLOAD_STORAGE_DIR.resolve()
+        allowed_roots = (get_storage_root().resolve(), UPLOAD_STORAGE_DIR.resolve())
         for candidate in [
             resolve_storage_path(upload.storage_reference),
+            get_storage_root() / f"{upload_id}_events.json",
             UPLOAD_STORAGE_DIR / f"{upload_id}_events.json",
         ]:
             if candidate and candidate.exists() and candidate.is_file():
                 try:
-                    if str(candidate.resolve()).startswith(str(allowed_root)):
+                    c_real = candidate.resolve()
+                    if any(c_real.is_relative_to(r) for r in allowed_roots):
                         candidate.unlink(missing_ok=True)
                 except Exception:
                     pass

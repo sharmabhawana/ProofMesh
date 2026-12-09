@@ -6,6 +6,7 @@ import sys
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 from dotenv import load_dotenv
 from neo4j import GraphDatabase
@@ -383,10 +384,106 @@ def connect_to_neo4j():
     return driver
 
 
-def build_graph_from_provenance_log():
+def get_user_owned_identifiers(user_id: Optional[int]) -> dict:
+    """
+    Collect all PostgreSQL/SQLite entity IDs owned by the given user_id
+    so provenance graphs, Neo4j queries, and ledger telemetry stay strictly isolated.
+    """
+    if user_id is None:
+        return {
+            "user_id": None,
+            "dataset_ids": set(),
+            "workflow_ids": set(),
+            "run_ids": set(),
+            "event_ids": set(),
+            "has_any": True,
+        }
+
+    uid = int(user_id)
+    dataset_ids = set()
+    workflow_ids = set()
+    run_ids = set()
+    event_ids = set()
+    upload_ids = set()
+
+    try:
+        from auth.db_session import get_db_session
+        from auth.models import DatasetRecord, Workflow, MLTrainingRun, VerificationEventRecord, Upload
+
+        with get_db_session() as session:
+            dataset_ids = {
+                row[0]
+                for row in session.query(DatasetRecord.dataset_id)
+                .filter(DatasetRecord.user_id == uid)
+                .all()
+                if row[0]
+            }
+            workflow_ids = {
+                row[0]
+                for row in session.query(Workflow.workflow_id)
+                .filter(Workflow.user_id == uid)
+                .all()
+                if row[0]
+            }
+            run_ids = {
+                row[0]
+                for row in session.query(MLTrainingRun.run_id)
+                .filter(MLTrainingRun.user_id == uid)
+                .all()
+                if row[0]
+            }
+            event_ids = {
+                row[0]
+                for row in session.query(VerificationEventRecord.event_id)
+                .filter(VerificationEventRecord.user_id == uid)
+                .all()
+                if row[0]
+            }
+            upload_ids = {
+                row[0]
+                for row in session.query(Upload.upload_id)
+                .filter(Upload.user_id == uid)
+                .all()
+                if row[0]
+            }
+    except Exception:
+        pass
+
+    return {
+        "user_id": uid,
+        "dataset_ids": dataset_ids,
+        "workflow_ids": workflow_ids,
+        "run_ids": run_ids,
+        "event_ids": event_ids,
+        "upload_ids": upload_ids,
+        "has_any": bool(dataset_ids or workflow_ids or run_ids or event_ids or upload_ids),
+    }
+
+
+def _event_belongs_to_user(event: dict, user_id: int, owned_ids: dict) -> bool:
+    """Return True if a provenance ledger event belongs to `user_id`."""
+    meta = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
+    ev_uid = meta.get("user_id")
+    ev_wf = meta.get("workflow_id")
+    ev_ds = meta.get("dataset_id")
+    if ev_uid is not None and str(ev_uid) == str(user_id):
+        return True
+    if ev_wf and ev_wf in owned_ids.get("workflow_ids", set()):
+        return True
+    if ev_ds and ev_ds in owned_ids.get("dataset_ids", set()):
+        return True
+    return False
+
+
+def build_graph_from_provenance_log(
+    user_id: Optional[int] = None,
+    owned_ids: Optional[dict] = None,
+):
     """
     Dynamically construct the provenance graph from actual recorded events in
-    provenance_logs.json when Neo4j is unavailable. Never returns hardcoded fake nodes.
+    provenance_logs.json when Neo4j is unavailable.
+    When `user_id` is provided, strictly filters to events belonging to that user.
+    Never returns hardcoded fake nodes.
     """
     if not LOG_FILE.exists():
         return {}, []
@@ -399,6 +496,12 @@ def build_graph_from_provenance_log():
 
     if not isinstance(events, list) or not events:
         return {}, []
+
+    if user_id is not None:
+        scope = owned_ids if owned_ids is not None else get_user_owned_identifiers(user_id)
+        events = [e for e in events if isinstance(e, dict) and _event_belongs_to_user(e, user_id, scope)]
+        if not events:
+            return {}, []
 
     nodes = {}
     edges = []
@@ -480,10 +583,11 @@ def build_graph_from_provenance_log():
     return nodes, edges
 
 
-def build_graph_from_database():
+def build_graph_from_database(user_id: Optional[int] = None):
     """
     Build Dataset -> Workflow -> Decision and Dataset -> TrainingRun -> ModelVersion -> Prediction
     graph edges directly from PostgreSQL/SQLite persistence records.
+    When `user_id` is supplied, strictly isolates records to that user.
     """
     nodes = {}
     edges = []
@@ -500,9 +604,18 @@ def build_graph_from_database():
         from auth.models import DatasetRecord, MLTrainingRun, Workflow
 
         with get_db_session() as session:
-            datasets = session.query(DatasetRecord).all()
-            workflows = session.query(Workflow).all()
-            ml_runs = session.query(MLTrainingRun).all()
+            ds_query = session.query(DatasetRecord)
+            wf_query = session.query(Workflow)
+            ml_query = session.query(MLTrainingRun)
+            if user_id is not None:
+                uid = int(user_id)
+                ds_query = ds_query.filter(DatasetRecord.user_id == uid)
+                wf_query = wf_query.filter(Workflow.user_id == uid)
+                ml_query = ml_query.filter(MLTrainingRun.user_id == uid)
+
+            datasets = ds_query.all()
+            workflows = wf_query.all()
+            ml_runs = ml_query.all()
 
             for ds in datasets:
                 ds_dict = ds.to_dict()
@@ -605,11 +718,59 @@ def build_graph_from_database():
     return nodes, edges
 
 
-def load_graph(driver):
-    """Load all graph nodes and directed relationships (merging DB provenance if offline or partial)."""
+def _node_belongs_to_scope(properties: dict, user_id: Optional[int], owned_ids: dict) -> bool:
+    """Return True if a Neo4j node's properties belong to `user_id`'s workspace."""
+    if user_id is None:
+        return True
+    props = properties or {}
+    if props.get("user_id") is not None and str(props.get("user_id")) == str(user_id):
+        return True
+    dataset_ids = owned_ids.get("dataset_ids", set())
+    workflow_ids = owned_ids.get("workflow_ids", set())
+    run_ids = owned_ids.get("run_ids", set())
+    event_ids = owned_ids.get("event_ids", set())
+    upload_ids = owned_ids.get("upload_ids", set())
+
+    if props.get("dataset_id") and props.get("dataset_id") in (dataset_ids | {f"ds_{u}" for u in upload_ids}):
+        return True
+    if props.get("workflow_id") and props.get("workflow_id") in workflow_ids:
+        return True
+    if props.get("run_id") and props.get("run_id") in run_ids:
+        return True
+    if props.get("event_id") and props.get("event_id") in event_ids:
+        return True
+    if props.get("source_id") and props.get("source_id") in ({f"src_{d}" for d in dataset_ids} | {f"src_{u}" for u in upload_ids}):
+        return True
+    if props.get("file_id") and props.get("file_id") in {f"file_{d}" for d in dataset_ids}:
+        return True
+    if props.get("evidence_id") and props.get("evidence_id") in {f"ev_{w}" for w in workflow_ids}:
+        return True
+    if props.get("decision_id") and props.get("decision_id") in {f"decision_{w}" for w in workflow_ids}:
+        return True
+    mv_id = str(props.get("model_version_id") or "")
+    if mv_id and any(mv_id.endswith(f":{rid}") for rid in run_ids):
+        return True
+    pred_id = str(props.get("prediction_id") or "")
+    if pred_id and any(f"_{rid}_" in pred_id for rid in run_ids):
+        return True
+    return False
+
+
+def load_graph(driver, user_id: Optional[int] = None, is_admin: bool = False):
+    """
+    Load graph nodes and directed relationships (merging DB provenance if offline or partial).
+    When `user_id` is provided (for non-admin users), strictly scopes nodes and edges
+    to that user's workspace and returns an empty graph for new users with 0 records.
+    """
+    scoped_uid = None if (user_id is None or is_admin) else int(user_id)
+    owned_ids = get_user_owned_identifiers(scoped_uid) if scoped_uid is not None else {"has_any": True}
+
+    if scoped_uid is not None and not owned_ids.get("has_any"):
+        return {}, []
+
     if driver is None:
-        log_nodes, log_edges = build_graph_from_provenance_log()
-        db_nodes, db_edges = build_graph_from_database()
+        log_nodes, log_edges = build_graph_from_provenance_log(user_id=scoped_uid, owned_ids=owned_ids)
+        db_nodes, db_edges = build_graph_from_database(user_id=scoped_uid)
         log_nodes.update(db_nodes)
         existing = {(e["source"], e["target"], e["relationship"]) for e in log_edges}
         for e in db_edges:
@@ -648,21 +809,24 @@ def load_graph(driver):
     session_cm = driver.session() if is_cloud else driver.session(database=NEO4J_DATABASE)
 
     with session_cm as session:
+        raw_nodes = {}
+        raw_edges = []
+
         for record in session.run(relationship_query):
             source_id = record["source_element"]
             target_id = record["target_element"]
 
-            nodes[source_id] = {
+            raw_nodes[source_id] = {
                 "labels": list(record["source_labels"]),
                 "properties": dict(record["source_properties"]),
             }
 
-            nodes[target_id] = {
+            raw_nodes[target_id] = {
                 "labels": list(record["target_labels"]),
                 "properties": dict(record["target_properties"]),
             }
 
-            edges.append({
+            raw_edges.append({
                 "source": source_id,
                 "target": target_id,
                 "relationship": record["relationship"],
@@ -670,10 +834,34 @@ def load_graph(driver):
 
         # Include isolated nodes that have no relationships.
         for record in session.run(node_query):
-            nodes[record["node_id"]] = {
+            raw_nodes[record["node_id"]] = {
                 "labels": list(record["labels"]),
                 "properties": dict(record["properties"]),
             }
+
+        if scoped_uid is None:
+            return raw_nodes, raw_edges
+
+        direct_ids = {
+            nid
+            for nid, nd in raw_nodes.items()
+            if _node_belongs_to_scope(nd.get("properties", {}), scoped_uid, owned_ids)
+        }
+        allowed_ids = set(direct_ids)
+        # Allow shared runtime Tool/Agent nodes directly attached to an owned node
+        for edge in raw_edges:
+            s_id, t_id = edge["source"], edge["target"]
+            if s_id in direct_ids and t_id not in direct_ids:
+                t_labels = set(raw_nodes.get(t_id, {}).get("labels", []))
+                if t_labels & {"Tool", "Agent"}:
+                    allowed_ids.add(t_id)
+            elif t_id in direct_ids and s_id not in direct_ids:
+                s_labels = set(raw_nodes.get(s_id, {}).get("labels", []))
+                if s_labels & {"Tool", "Agent"}:
+                    allowed_ids.add(s_id)
+
+        nodes = {nid: nd for nid, nd in raw_nodes.items() if nid in allowed_ids}
+        edges = [e for e in raw_edges if e["source"] in allowed_ids and e["target"] in allowed_ids]
 
     return nodes, edges
 
@@ -920,9 +1108,11 @@ def analyze(
     node_id,
     unreliable=False,
     check_integrity=False,
+    user_id: Optional[int] = None,
+    is_admin: bool = False,
 ):
     """Run dependency analysis and save a JSON report."""
-    nodes, edges = load_graph(driver)
+    nodes, edges = load_graph(driver, user_id=user_id, is_admin=is_admin)
     start_id = find_start_node(nodes, node_type, node_id)
     start_node = nodes[start_id]
 

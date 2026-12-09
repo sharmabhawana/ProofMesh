@@ -29,6 +29,13 @@ from auth.models import get_storage_root, resolve_storage_path
 ML_MODELS_DIR = get_storage_root() / "ml_models"
 ML_MODELS_DIR.mkdir(parents=True, exist_ok=True)
 
+
+def get_ml_models_dir() -> Path:
+    """Resolve configurable ML model artifact storage directory."""
+    target = get_storage_root() / "ml_models"
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
 ID_COLUMN_HINTS = {"id", "row_id", "index", "instant", "uuid", "record_id"}
 
 ML_SEPARATION_NOTICE = (
@@ -229,9 +236,9 @@ def train_random_forest_model(
     rmse = float(math.sqrt(mean_squared_error(y_test, preds)))
     r2 = float(r2_score(y_test, preds))
 
-    ML_MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    models_dir = get_ml_models_dir()
     run_id = f"mlrun_{uuid.uuid4().hex[:12]}"
-    artifact_file = ML_MODELS_DIR / f"{run_id}.joblib"
+    artifact_file = models_dir / f"{run_id}.joblib"
     joblib.dump({"model": model, "features": features, "target": resolved_target}, artifact_file)
 
     sample_predictions: List[Dict[str, Any]] = []
@@ -334,20 +341,24 @@ def register_ml_provenance_in_neo4j(
             loader = Neo4jProvenanceLoader()
 
         model_version_id = f"{run_info['model_name']}:{run_info['model_version']}:{run_info['run_id']}"
+        owner_user_id = run_info.get("user_id")
         query = """
         MERGE (d:Dataset {dataset_id: $dataset_id})
+        SET d.user_id = COALESCE($user_id, d.user_id)
         MERGE (tr:TrainingRun {run_id: $run_id})
         SET tr.dataset_sha256 = $dataset_sha256,
             tr.mae = $mae,
             tr.rmse = $rmse,
             tr.r2 = $r2,
             tr.random_state = $random_state,
-            tr.trained_at = $trained_at
+            tr.trained_at = $trained_at,
+            tr.user_id = COALESCE($user_id, tr.user_id)
 
         MERGE (mv:ModelVersion {model_version_id: $model_version_id})
         SET mv.model_name = $model_name,
             mv.version = $model_version,
-            mv.target_column = $target_column
+            mv.target_column = $target_column,
+            mv.user_id = COALESCE($user_id, mv.user_id)
 
         MERGE (d)-[:TRAINED_MODEL_IN]->(tr)
         MERGE (tr)-[:PRODUCED_VERSION]->(mv)
@@ -368,6 +379,7 @@ def register_ml_provenance_in_neo4j(
                 model_name=run_info["model_name"],
                 model_version=run_info["model_version"],
                 target_column=run_info.get("target_column", "target"),
+                user_id=owner_user_id,
             )
 
             samples = [prediction_info] if prediction_info else run_info.get("sample_predictions", [])[:1]
@@ -381,7 +393,8 @@ def register_ml_provenance_in_neo4j(
                     MERGE (p:Prediction {prediction_id: $pred_id})
                     SET p.predicted_value = $predicted_value,
                         p.actual_value = $actual_value,
-                        p.timestamp = $ts
+                        p.timestamp = $ts,
+                        p.user_id = COALESCE($user_id, p.user_id)
                     MERGE (mv)-[:GENERATED_PREDICTION]->(p)
                     """,
                     model_version_id=model_version_id,
@@ -389,6 +402,7 @@ def register_ml_provenance_in_neo4j(
                     predicted_value=float(pred_val),
                     actual_value=act_val,
                     ts=str(pred.get("predicted_at") or run_info["trained_at"]),
+                    user_id=owner_user_id,
                 )
 
         return True, f"ML training provenance '{run_info['run_id']}' registered in Neo4j."

@@ -116,6 +116,7 @@ def train_reproducible_model(
     except Exception as err:
         raise HTTPException(status_code=400, detail=f"ML training failed: {err}")
 
+    run_info["user_id"] = current_user["id"]
     neo_ok, neo_msg = register_ml_provenance_in_neo4j(run_info)
 
     with get_db_session() as session:
@@ -195,6 +196,7 @@ def run_model_prediction(
     except Exception as err:
         raise HTTPException(status_code=400, detail=f"Prediction failed: {err}")
 
+    run_dict["user_id"] = run_rec.user_id
     neo_ok, neo_msg = register_ml_provenance_in_neo4j(run_dict, prediction_info=pred)
     pred["run_id"] = run_dict["run_id"]
     pred["dataset_id"] = run_dict["dataset_id"]

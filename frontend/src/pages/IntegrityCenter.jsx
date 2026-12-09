@@ -15,6 +15,7 @@ export default function IntegrityCenter({
   isLoading,
   error,
   onRefresh,
+  onNavigate,
 }) {
   const [verifying, setVerifying] = useState(false);
   const [simulating, setSimulating] = useState(false);
@@ -23,6 +24,7 @@ export default function IntegrityCenter({
   const [localError, setLocalError] = useState(null);
 
   const activeData = localResult || integrityData;
+  const isEmptyWorkspace = Boolean(activeData?.is_empty || activeData?.status === "NO_DATA");
   const isVerified = activeData?.integrity_verified ?? false;
 
   const handleVerifyChain = async () => {
@@ -180,16 +182,44 @@ export default function IntegrityCenter({
                 fontSize: "12px",
                 fontWeight: 750,
                 letterSpacing: "0.5px",
-                background: isVerified ? "rgba(16, 185, 129, 0.15)" : "rgba(239, 68, 68, 0.15)",
-                color: isVerified ? "#10b981" : "#ef4444",
+                background: isEmptyWorkspace
+                  ? "rgba(59, 130, 246, 0.14)"
+                  : isVerified
+                  ? "rgba(16, 185, 129, 0.15)"
+                  : "rgba(239, 68, 68, 0.15)",
+                color: isEmptyWorkspace ? "#3b82f6" : isVerified ? "#10b981" : "#ef4444",
                 marginBottom: "8px",
               }}
             >
-              STATUS: {activeData?.status || (isVerified ? "PASS" : "FAIL")}
+              STATUS: {isEmptyWorkspace ? "NO DATA YET" : activeData?.status || (isVerified ? "PASS" : "FAIL")}
             </span>
             <h3 style={{ fontSize: "20px", fontWeight: 750, color: "var(--text)", margin: 0 }}>
-              {isVerified ? "Cryptographic Chain Intact" : "Verification Inconsistency Detected"}
+              {isEmptyWorkspace
+                ? "Workspace Integrity Ready"
+                : isVerified
+                ? "Cryptographic Chain Intact"
+                : "Verification Inconsistency Detected"}
             </h3>
+            {isEmptyWorkspace && onNavigate && (
+              <div style={{ display: "flex", gap: "8px", justifyContent: "center", marginTop: "12px", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="button button-primary"
+                  style={{ fontSize: "12px", padding: "7px 14px" }}
+                  onClick={() => onNavigate("analyzer")}
+                >
+                  Upload First Dataset
+                </button>
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  style={{ fontSize: "12px", padding: "7px 14px" }}
+                  onClick={() => onNavigate("create-workflow")}
+                >
+                  Create Workflow
+                </button>
+              </div>
+            )}
             <p
               style={{
                 fontSize: "13px",
