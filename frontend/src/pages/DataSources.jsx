@@ -26,7 +26,9 @@ export default function DataSources({
 
   // Determine integrity status based on actual SHA-256 verification
   const integrityStatus = useMemo(() => {
-    if (!integrityData) return "Not Checked";
+    if (!integrityData || integrityData.is_empty || integrityData.status === "NO_DATA") {
+      return "No Data Yet";
+    }
     return integrityData.integrity_verified ? "Verified" : "Failed";
   }, [integrityData]);
 
