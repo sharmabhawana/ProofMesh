@@ -589,7 +589,14 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                   </div>
                   <div>Retrieved: {activeResult.retrieval_timestamp || "Local Upload"}</div>
                   <div>Byte Comparison: {activeResult.observed_evidence?.byte_comparison_performed ? "Performed" : "Not Performed"}</div>
-                  <div>Neo4j Synced: {activeResult.neo4j_registered ? "Yes" : "Fallback"}</div>
+                  <div>
+                    Graph Storage:{" "}
+                    <strong>
+                      {activeResult.neo4j_registered
+                        ? "Live Neo4j Synced"
+                        : "Local DB Only (Neo4j Unavailable)"}
+                    </strong>
+                  </div>
                   <div style={{ wordBreak: "break-all" }}>URL: {activeResult.observed_evidence?.resolved_final_url || activeResult.source_url || "None"}</div>
                 </div>
               </div>

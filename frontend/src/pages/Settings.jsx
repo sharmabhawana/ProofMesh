@@ -18,6 +18,7 @@ import { useAuth } from "../context/useAuth";
 import { useTheme } from "../context/useTheme";
 import { API_BASE_URL } from "../services/api";
 import GoogleSignInButton from "../components/GoogleSignInButton";
+import SystemHealth from "./SystemHealth";
 
 function providerLabel(authProvider) {
   if (authProvider === "google_and_email") return "Google & Email Password";
@@ -25,7 +26,14 @@ function providerLabel(authProvider) {
   return "Email & Password";
 }
 
-export default function Settings() {
+export default function Settings({
+  activeTab = "account",
+  onTabChange,
+  healthData = null,
+  workflowData = null,
+  integrityData = null,
+  onRefreshHealth = null,
+}) {
   const {
     user,
     logout,
@@ -36,6 +44,12 @@ export default function Settings() {
   } = useAuth();
   const { theme, setTheme } = useTheme();
   const [cacheCleared, setCacheCleared] = useState(false);
+  const [localTab, setLocalTab] = useState(activeTab || "account");
+  const currentTab = onTabChange ? activeTab : localTab;
+  const selectTab = (nextTab) => {
+    setLocalTab(nextTab);
+    if (onTabChange) onTabChange(nextTab);
+  };
 
   const [secMessage, setSecMessage] = useState(null);
   const [secError, setSecError] = useState(null);
@@ -115,8 +129,59 @@ export default function Settings() {
   return (
     <div
       className="page-container"
-      style={{ display: "flex", flexDirection: "column", gap: "24px", maxWidth: "860px" }}
+      style={{ display: "flex", flexDirection: "column", gap: "24px", maxWidth: "920px" }}
     >
+      <div
+        role="tablist"
+        aria-label="Settings and diagnostics tabs"
+        style={{
+          display: "flex",
+          gap: "8px",
+          flexWrap: "wrap",
+          padding: "6px",
+          borderRadius: "12px",
+          background: "var(--panel)",
+          border: "1px solid var(--border)",
+        }}
+      >
+        {[
+          { id: "account", label: "Account & Security" },
+          { id: "health", label: "System & Database Diagnostics" },
+        ].map((t) => {
+          const active = currentTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => selectTab(t.id)}
+              style={{
+                padding: "8px 14px",
+                borderRadius: "8px",
+                border: active ? "1px solid rgba(37, 99, 235, 0.35)" : "1px solid transparent",
+                background: active ? "var(--accent-soft)" : "transparent",
+                color: active ? "var(--accent)" : "var(--muted)",
+                fontSize: "13px",
+                fontWeight: active ? 700 : 600,
+                cursor: "pointer",
+              }}
+            >
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {currentTab === "health" ? (
+        <SystemHealth
+          healthData={healthData}
+          workflowData={workflowData}
+          integrityData={integrityData}
+          onRefresh={onRefreshHealth}
+        />
+      ) : (
+        <>
       {/* Header */}
       <div
         style={{
@@ -693,6 +758,8 @@ export default function Settings() {
           </button>
         </div>
       </article>
+        </>
+      )}
     </div>
   );
 }

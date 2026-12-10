@@ -44,19 +44,12 @@ VIEWPORTS = [
 
 ALL_PRIVATE_MODULES = [
     "overview",
-    "analyzer",
-    "create-workflow",
-    "datasets",
-    "upload",
-    "history",
-    "workflow",
-    "agent-explorer",
     "sources",
-    "integrity",
-    "trust",
+    "workflows",
+    "workflow",
+    "integrity-trust",
     "impact",
     "reports",
-    "health",
     "settings",
     "admin",
 ]
@@ -357,9 +350,21 @@ def main():
             page.wait_for_selector("text=No Provenance Graph Records Yet", timeout=10000)
             report["functional_checks"]["new_user_empty_graph"] = True
 
-            # Normal user cannot see Admin Console in sidebar & blocked on #/admin
+            # Normal user cannot see Admin Console in sidebar, sees focused 7+1 sidebar, & blocked on #/admin
             sidebar_user = page.locator(".sidebar").inner_text()
             report["auth_checks"]["normal_user_no_admin_sidebar"] = "Admin Console" not in sidebar_user
+            report["functional_checks"]["streamlined_sidebar_7_plus_settings"] = (
+                "Dashboard" in sidebar_user
+                and "Data Sources" in sidebar_user
+                and "AI Workflows" in sidebar_user
+                and "Provenance Explorer" in sidebar_user
+                and "Integrity & Trust" in sidebar_user
+                and "Impact Analysis" in sidebar_user
+                and "Reports" in sidebar_user
+                and "Settings" in sidebar_user
+                and "Upload Center" not in sidebar_user
+                and "Provenance Analyzer" not in sidebar_user
+            )
             page.evaluate("() => { window.location.hash = '#/admin'; }")
             page.wait_for_timeout(200)
             report["auth_checks"]["normal_user_admin_blocked"] = (
@@ -416,7 +421,11 @@ def main():
             )
             page.click("button:has-text('Analyze Dataset & Record Provenance')")
             page.wait_for_selector("text=audit_sales.csv", timeout=15000)
+            analyzer_after_upload = page.locator("main").inner_text()
             report["functional_checks"]["analyzer_csv_upload_ok"] = True
+            report["functional_checks"]["no_misleading_neo4j_fallback_label"] = (
+                "Neo4j Synced: Fallback" not in analyzer_after_upload
+            )
 
             # Tampering demo on uploaded CSV
             page.click("button:has-text('Run Tampering Demo')")

@@ -14,18 +14,16 @@ export default function ImpactAnalysis({
   initialSelection = null,
 }) {
   const [selectedNodeType, setSelectedNodeType] = useState(
-    initialSelection?.node_type || "DataSource"
+    initialSelection?.node_type || ""
   );
   const [selectedNodeId, setSelectedNodeId] = useState(
-    initialSelection?.node_id || "controlled_proofmesh_knowledge_base"
+    initialSelection?.node_id || ""
   );
   const [unreliableSim, setUnreliableSim] = useState(false);
   const [checkIntegrity, setCheckIntegrity] = useState(true);
 
   const [impactData, setImpactData] = useState(null);
-  const [loading, setLoading] = useState(() =>
-    Boolean(initialSelection?.node_id || "controlled_proofmesh_knowledge_base")
-  );
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [analyzedDatasets, setAnalyzedDatasets] = useState([]);
 
@@ -43,14 +41,22 @@ export default function ImpactAnalysis({
   }, []);
 
   // Extract available sources from actual Neo4j workflow nodes + analyzed datasets
-  const graphSources = (workflowData?.nodes || []).filter(
-    (n) => n.type === "DataSource" || n.type === "Agent" || n.type === "Dataset"
-  );
-  const existingIds = new Set(graphSources.map((s) => String(s.id)));
+  const graphSources = (workflowData?.nodes || [])
+    .filter((n) => n.type === "DataSource" || n.type === "Agent" || n.type === "Dataset" || n.type === "Workflow")
+    .map((n) => {
+      const p = n.properties || {};
+      const semanticId = p.dataset_id || p.source_id || p.workflow_id || p.agent_id || p.id || n.id;
+      return {
+        ...n,
+        semanticId: String(semanticId),
+      };
+    });
+  const existingIds = new Set(graphSources.map((s) => s.semanticId));
   const datasetNodes = analyzedDatasets
     .filter((ds) => !existingIds.has(String(ds.dataset_id)))
     .map((ds) => ({
       id: ds.dataset_id,
+      semanticId: String(ds.dataset_id),
       type: "Dataset",
       properties: {
         name: `${ds.dataset_name} [${ds.verification_status}]`,
@@ -58,15 +64,24 @@ export default function ImpactAnalysis({
     }));
   const availableSources = [...datasetNodes, ...graphSources];
 
+  const effectiveNodeId =
+    selectedNodeId ||
+    (initialSelection?.node_id ? String(initialSelection.node_id) : "") ||
+    (availableSources[0]?.semanticId || "");
+  const effectiveNodeType =
+    (selectedNodeId ? selectedNodeType : "") ||
+    (initialSelection?.node_id ? initialSelection.node_type || "Dataset" : "") ||
+    (availableSources[0]?.type || "DataSource");
+
   const runAnalysis = useCallback(async () => {
-    if (!selectedNodeId) return;
+    if (!effectiveNodeId) return;
     setLoading(true);
     setError(null);
 
     try {
       const data = await dashboardService.getImpactAnalysis({
-        node_type: selectedNodeType,
-        node_id: selectedNodeId,
+        node_type: effectiveNodeType,
+        node_id: effectiveNodeId,
         unreliable: unreliableSim,
         check_integrity: checkIntegrity,
       });
@@ -79,16 +94,16 @@ export default function ImpactAnalysis({
     } finally {
       setLoading(false);
     }
-  }, [selectedNodeType, selectedNodeId, unreliableSim, checkIntegrity]);
+  }, [effectiveNodeType, effectiveNodeId, unreliableSim, checkIntegrity]);
 
   // Run on initial mount and parameter change
   useEffect(() => {
-    if (!selectedNodeId) return;
+    if (!effectiveNodeId) return;
     let active = true;
     dashboardService
       .getImpactAnalysis({
-        node_type: selectedNodeType,
-        node_id: selectedNodeId,
+        node_type: effectiveNodeType,
+        node_id: effectiveNodeId,
         unreliable: unreliableSim,
         check_integrity: checkIntegrity,
       })
@@ -110,7 +125,7 @@ export default function ImpactAnalysis({
     return () => {
       active = false;
     };
-  }, [selectedNodeType, selectedNodeId, unreliableSim, checkIntegrity]);
+  }, [effectiveNodeType, effectiveNodeId, unreliableSim, checkIntegrity]);
 
   return (
     <div
@@ -165,11 +180,12 @@ export default function ImpactAnalysis({
               Select Target Source Node
             </label>
             <select
-              value={selectedNodeId}
+              value={effectiveNodeId}
+              disabled={availableSources.length === 0}
               onChange={(e) => {
                 const targetId = e.target.value;
                 setSelectedNodeId(targetId);
-                const found = availableSources.find((s) => String(s.id) === targetId);
+                const found = availableSources.find((s) => s.semanticId === targetId);
                 if (found) setSelectedNodeType(found.type);
               }}
               style={{
@@ -185,14 +201,12 @@ export default function ImpactAnalysis({
             >
               {availableSources.length > 0 ? (
                 availableSources.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    [{s.type}] {s.properties?.name || s.id}
+                  <option key={`${s.type}_${s.semanticId}`} value={s.semanticId}>
+                    [{s.type}] {s.properties?.name || s.semanticId}
                   </option>
                 ))
               ) : (
-                <option value="controlled_proofmesh_knowledge_base">
-                  controlled_proofmesh_knowledge_base
-                </option>
+                <option value="">No workspace nodes available yet</option>
               )}
             </select>
           </div>
@@ -260,6 +274,26 @@ export default function ImpactAnalysis({
           message={error}
           onRetry={runAnalysis}
         />
+      )}
+
+      {availableSources.length === 0 && !loading && !impactData && (
+        <div
+          className="panel"
+          style={{
+            padding: "40px 24px",
+            borderRadius: "14px",
+            border: "1px dashed var(--border)",
+            background: "var(--panel)",
+            textAlign: "center",
+          }}
+        >
+          <h3 style={{ margin: "0 0 8px", fontSize: "16px", color: "var(--text)" }}>
+            No Provenance Nodes in Workspace Yet
+          </h3>
+          <p style={{ margin: 0, fontSize: "13px", color: "var(--muted)", maxWidth: 480, marginInline: "auto" }}>
+            Ingest a dataset in Data Sources or execute an AI Workflow first to populate directed provenance dependencies for impact traversal.
+          </p>
+        </div>
       )}
 
       {loading && !impactData && (

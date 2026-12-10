@@ -541,7 +541,9 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete, initial
                     {result.status === "completed" ? "Execution Succeeded" : "Execution Failed"} ({result.execution_duration}s)
                   </div>
                   <div style={{ fontSize: "11px", color: "var(--muted)", fontFamily: "monospace", marginTop: "2px" }}>
-                    {result.workflow_id} · {result.provenance_events_count} Events Captured
+                    {result.workflow_id} · {result.provenance_events_count} Events Captured ·{" "}
+                    {result.execution_mode === "gemini_live" ? "Live Gemini" : "Offline Tool Mode"} ·{" "}
+                    {result.neo4j_synced ? "Neo4j Synced" : "Local Storage Only (Neo4j Offline)"}
                   </div>
                 </div>
               </div>

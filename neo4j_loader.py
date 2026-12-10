@@ -56,18 +56,20 @@ class Neo4jProvenanceLoader:
         )
 
     def get_session(self):
-        """Return a session configured for cloud AuraDB (default instance session) or local database."""
+        """Return a session configured cleanly for cloud AuraDB or local Neo4j."""
         from urllib.parse import urlparse
         parsed = urlparse(self.uri)
         is_cloud = parsed.scheme in ("neo4j+s", "bolt+s", "neo4j+ssc", "bolt+ssc") or (
             parsed.hostname and "databases.neo4j.io" in parsed.hostname
         )
+        clean_db = (self.database or "").strip()
         if is_cloud:
+            if clean_db and clean_db.lower() != "proofmesh":
+                return self.driver.session(database=clean_db)
             return self.driver.session()
-        elif self.database:
-            return self.driver.session(database=self.database)
-        else:
-            return self.driver.session()
+        if clean_db:
+            return self.driver.session(database=clean_db)
+        return self.driver.session()
 
     # --------------------------------------------------------
     # Connection
@@ -192,12 +194,14 @@ class Neo4jProvenanceLoader:
     def create_source(
         self,
         source_id,
-        name
+        name,
+        user_id=None,
     ):
 
         query = """
         MERGE (s:DataSource {source_id: $source_id})
-        SET s.name = $name
+        SET s.name = $name,
+            s.user_id = COALESCE($user_id, s.user_id)
         RETURN s
         """
 
@@ -206,7 +210,8 @@ class Neo4jProvenanceLoader:
             session.run(
                 query,
                 source_id=source_id,
-                name=name
+                name=name,
+                user_id=user_id,
             )
 
     # --------------------------------------------------------
@@ -216,14 +221,16 @@ class Neo4jProvenanceLoader:
         decision_id,
         description,
         status,
-        event_id=None
+        event_id=None,
+        user_id=None,
     ):
 
         query = """
         MERGE (d:Decision {decision_id: $decision_id})
         SET d.description = $description,
             d.status = $status,
-            d.event_id = $event_id
+            d.event_id = $event_id,
+            d.user_id = COALESCE($user_id, d.user_id)
         RETURN d
         """
 
@@ -234,7 +241,8 @@ class Neo4jProvenanceLoader:
                 decision_id=decision_id,
                 description=description,
                 status=status,
-                event_id=event_id
+                event_id=event_id,
+                user_id=user_id,
             )
 
     def create_workflow(self, workflow_id, name, status="completed", user_id=None):
@@ -242,32 +250,34 @@ class Neo4jProvenanceLoader:
         MERGE (w:Workflow {workflow_id: $workflow_id})
         SET w.name = $name,
             w.status = $status,
-            w.user_id = $user_id
+            w.user_id = COALESCE($user_id, w.user_id)
         RETURN w
         """
         with self.get_session() as session:
             session.run(query, workflow_id=workflow_id, name=name, status=status, user_id=user_id)
 
-    def create_user_request(self, request_id, query_text, timestamp=None):
+    def create_user_request(self, request_id, query_text, timestamp=None, user_id=None):
         query = """
         MERGE (u:UserRequest {request_id: $request_id})
         SET u.query = $query,
-            u.timestamp = $timestamp
+            u.timestamp = $timestamp,
+            u.user_id = COALESCE($user_id, u.user_id)
         RETURN u
         """
         with self.get_session() as session:
-            session.run(query, request_id=request_id, query=query_text, timestamp=timestamp)
+            session.run(query, request_id=request_id, query=query_text, timestamp=timestamp, user_id=user_id)
 
-    def create_dataset(self, dataset_id, name, sha256=None, verification_status="UNVERIFIED"):
+    def create_dataset(self, dataset_id, name, sha256=None, verification_status="UNVERIFIED", user_id=None):
         query = """
         MERGE (d:Dataset {dataset_id: $dataset_id})
         SET d.name = $name,
-            d.sha256 = $sha256,
-            d.verification_status = $verification_status
+            d.sha256 = COALESCE($sha256, d.sha256),
+            d.verification_status = COALESCE($verification_status, d.verification_status),
+            d.user_id = COALESCE($user_id, d.user_id)
         RETURN d
         """
         with self.get_session() as session:
-            session.run(query, dataset_id=dataset_id, name=name, sha256=sha256, verification_status=verification_status)
+            session.run(query, dataset_id=dataset_id, name=name, sha256=sha256, verification_status=verification_status, user_id=user_id)
 
     def create_model(self, model_name, provider="Google Gemini"):
         query = """
@@ -278,26 +288,28 @@ class Neo4jProvenanceLoader:
         with self.get_session() as session:
             session.run(query, model_name=model_name, provider=provider)
 
-    def create_evidence(self, evidence_id, content, source_id=None):
+    def create_evidence(self, evidence_id, content, source_id=None, user_id=None):
         query = """
         MERGE (e:Evidence {evidence_id: $evidence_id})
         SET e.content = $content,
-            e.source_id = $source_id
+            e.source_id = $source_id,
+            e.user_id = COALESCE($user_id, e.user_id)
         RETURN e
         """
         with self.get_session() as session:
-            session.run(query, evidence_id=evidence_id, content=str(content)[:250], source_id=source_id)
+            session.run(query, evidence_id=evidence_id, content=str(content)[:250], source_id=source_id, user_id=user_id)
 
-    def create_provenance_event(self, event_id, sequence, event_type, timestamp=None):
+    def create_provenance_event(self, event_id, sequence, event_type, timestamp=None, user_id=None):
         query = """
         MERGE (p:ProvenanceEvent {event_id: $event_id})
         SET p.sequence = $sequence,
             p.event_type = $event_type,
-            p.timestamp = $timestamp
+            p.timestamp = $timestamp,
+            p.user_id = COALESCE($user_id, p.user_id)
         RETURN p
         """
         with self.get_session() as session:
-            session.run(query, event_id=event_id, sequence=sequence, event_type=event_type, timestamp=timestamp)
+            session.run(query, event_id=event_id, sequence=sequence, event_type=event_type, timestamp=timestamp, user_id=user_id)
 
     # ========================================================
     # CREATE RELATIONSHIPS
@@ -465,16 +477,23 @@ class Neo4jProvenanceLoader:
         evidence_summary: str,
         decision_summary: str,
         owner_user_id: Optional[int] = None,
+        agent_id: str = "ProofMesh-Agent",
+        model_name: str = "Google Gemini",
     ):
         """
-        Connect Dataset -> Workflow -> Tool -> Evidence -> Decision in Neo4j
-        for dataset-aware AI workflows.
+        Connect DataSource <- Dataset -> Workflow -> Tool -> Evidence -> Decision
+        and Agent -> USED_TOOL / MADE_DECISION / RETRIEVED_FROM / INFLUENCED in Neo4j.
         """
         evidence_id = f"ev_{workflow_id}"
         decision_id = f"decision_{workflow_id}"
+        source_id = f"src_{dataset_id}"
         query = """
         MERGE (d:Dataset {dataset_id: $dataset_id})
         SET d.user_id = COALESCE($user_id, d.user_id)
+        MERGE (s:DataSource {source_id: $source_id})
+        SET s.user_id = COALESCE($user_id, s.user_id)
+        MERGE (a:Agent {agent_id: $agent_id})
+        SET a.model = COALESCE($model_name, a.model)
         MERGE (w:Workflow {workflow_id: $workflow_id})
         SET w.name = $workflow_name,
             w.status = 'completed',
@@ -491,15 +510,23 @@ class Neo4jProvenanceLoader:
 
         MERGE (d)-[:USED_IN_WORKFLOW]->(w)
         MERGE (w)-[:USED_DATASET]->(d)
+        MERGE (w)-[:EXECUTED]->(a)
+        MERGE (a)-[:USED_TOOL]->(t)
+        MERGE (a)-[:MADE_DECISION]->(dec)
         MERGE (w)-[:INVOKED_TOOL]->(t)
+        MERGE (t)-[:RETRIEVED_FROM]->(s)
         MERGE (t)-[:CAPTURED_EVIDENCE]->(e)
         MERGE (e)-[:SUPPORTED_DECISION]->(dec)
         MERGE (d)-[:INFLUENCED]->(dec)
+        MERGE (s)-[:INFLUENCED]->(dec)
         """
         with self.get_session() as session:
             session.run(
                 query,
                 dataset_id=dataset_id,
+                source_id=source_id,
+                agent_id=agent_id,
+                model_name=model_name,
                 workflow_id=workflow_id,
                 workflow_name=workflow_name,
                 tool_id=tool_id,
@@ -520,16 +547,16 @@ class Neo4jProvenanceLoader:
         tool_cache = set()
         source_cache = set()
 
-        decision_id = None
-
         for event in events:
             ev_id = str(event.get("event_id") or "")
             ev_type = event.get("event_type", "EVENT")
             ev_seq = event.get("sequence", 0)
             ev_ts = event.get("timestamp")
+            ev_meta = event.get("metadata") or {}
+            ev_uid = ev_meta.get("user_id") if isinstance(ev_meta, dict) else None
             if ev_id:
                 try:
-                    self.create_provenance_event(ev_id, ev_seq, ev_type, ev_ts)
+                    self.create_provenance_event(ev_id, ev_seq, ev_type, ev_ts, user_id=ev_uid)
                 except Exception:
                     pass
 
@@ -572,21 +599,38 @@ class Neo4jProvenanceLoader:
             metadata = event.get(
                 "metadata",
                 {}
-            )
-
+            ) or {}
+            meta_uid = metadata.get("user_id") if isinstance(metadata, dict) else None
             workflow_id = metadata.get("workflow_id")
             if workflow_id:
                 try:
-                    self.create_workflow(workflow_id, name=f"Workflow-{workflow_id}")
+                    self.create_workflow(workflow_id, name=f"Workflow-{workflow_id}", user_id=meta_uid)
                     self.connect_workflow_agent(workflow_id, agent_name)
                 except Exception:
                     pass
+
+            if event_type == "DATASET_USED":
+                ds_id = metadata.get("dataset_id")
+                ds_name = metadata.get("dataset_name") or ds_id
+                ds_hash = metadata.get("dataset_hash")
+                if ds_id:
+                    try:
+                        self.create_dataset(
+                            ds_id,
+                            ds_name,
+                            sha256=ds_hash,
+                            verification_status=metadata.get("verification_status", "UNVERIFIED"),
+                            user_id=meta_uid,
+                        )
+                        self.connect_agent_dataset(agent_name, ds_id)
+                    except Exception:
+                        pass
 
             if event_type == "USER_REQUEST":
                 req_id = f"req_{event.get('event_id', workflow_id or '0')}"
                 query_txt = str(event.get("input") or "")
                 try:
-                    self.create_user_request(req_id, query_txt, event.get("timestamp"))
+                    self.create_user_request(req_id, query_txt, event.get("timestamp"), user_id=meta_uid)
                     if workflow_id:
                         self.connect_user_request_workflow(req_id, workflow_id)
                 except Exception:
@@ -650,17 +694,17 @@ class Neo4jProvenanceLoader:
                 if source_name:
 
                     source_id = (
-                        source_name
-                        .strip()
-                        .lower()
-                        .replace(" ", "_")
+                        f"src_{metadata['dataset_id']}"
+                        if metadata.get("dataset_id")
+                        else source_name.strip().lower().replace(" ", "_")
                     )
 
                     if source_id not in source_cache:
 
                         self.create_source(
                             source_id=source_id,
-                            name=source_name
+                            name=source_name,
+                            user_id=meta_uid,
                         )
 
                         source_cache.add(
@@ -677,7 +721,7 @@ class Neo4jProvenanceLoader:
                     evidence_id = f"ev_{event.get('event_id', source_id)}"
                     out_content = event.get("output", "")
                     try:
-                        self.create_evidence(evidence_id, out_content, source_id)
+                        self.create_evidence(evidence_id, out_content, source_id, user_id=meta_uid)
                         if tool_name:
                             self.connect_tool_evidence(tool_name, evidence_id)
                     except Exception:
@@ -705,7 +749,8 @@ class Neo4jProvenanceLoader:
             metadata = event.get(
                 "metadata",
                 {}
-            )
+            ) or {}
+            meta_uid = metadata.get("user_id") if isinstance(metadata, dict) else None
 
             input_value = event.get(
                 "input",
@@ -742,7 +787,8 @@ class Neo4jProvenanceLoader:
                 status=status,
                 event_id=event.get(
                     "event_id"
-                )
+                ),
+                user_id=meta_uid,
             )
 
             # ----------------------------------------------
@@ -785,10 +831,9 @@ class Neo4jProvenanceLoader:
                     continue
 
                 source_id = (
-                    source_name
-                    .strip()
-                    .lower()
-                    .replace(" ", "_")
+                    f"src_{evidence_metadata['dataset_id']}"
+                    if evidence_metadata.get("dataset_id")
+                    else source_name.strip().lower().replace(" ", "_")
                 )
 
                 # ------------------------------------------

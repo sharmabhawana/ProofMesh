@@ -124,20 +124,22 @@ def execute_workflow(
     error_msg = None
     execution_status = "completed"
     neo4j_status = "not_attempted"
+    neo4j_synced = False
     tools_used: List[str] = []
+    api_key = os.getenv("GEMINI_API_KEY")
+    model_name = request.model_name or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    execution_mode = "gemini_live" if api_key else "offline_tool_fallback"
+    provider_name = "Google Gemini" if api_key else "Deterministic Local Fallback (No API Key)"
 
     try:
         # 2. Configure model & tool execution
-        api_key = os.getenv("GEMINI_API_KEY")
-        model_name = request.model_name or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-        provider_name = "Google Gemini" if api_key else "Deterministic Local Fallback (No API Key)"
-
         # Record Model Event
         logger._record_event(
             event_type="MODEL_DETAILS",
             metadata={
                 "model": model_name if api_key else "deterministic-fallback",
                 "provider": provider_name,
+                "execution_mode": execution_mode,
                 "integration": "LangChain",
                 "workflow_id": workflow_id,
                 "operator": current_user["username"],
@@ -253,6 +255,8 @@ def execute_workflow(
             llm = ChatGoogleGenerativeAI(
                 model=model_name,
                 google_api_key=api_key,
+                timeout=45,
+                max_retries=1,
                 **thinking_kwargs,
             )
             prompt = (
@@ -319,6 +323,7 @@ def execute_workflow(
 
         # 5. Attempt Neo4j persistence
         neo4j_status = "connected"
+        neo4j_synced = True
         loader = None
         try:
             from neo4j_loader import Neo4jProvenanceLoader
@@ -335,8 +340,10 @@ def execute_workflow(
                     evidence_summary=evidence_text,
                     decision_summary=output_text[:250],
                     owner_user_id=user_id,
+                    model_name=model_name,
                 )
         except Exception as neo_err:
+            neo4j_synced = False
             neo4j_status = f"offline ({str(neo_err)})"
         finally:
             if loader is not None:
@@ -356,6 +363,11 @@ def execute_workflow(
                 f"('generativelanguage.googleapis.com'). Error: {raw_err}. "
                 "Check system DNS configuration and external internet access."
             )
+        elif "timed out" in raw_err.lower() or "timeout" in raw_err.lower():
+            error_msg = (
+                f"Gemini API Timeout: The model call did not respond within the allowed window ({raw_err}). "
+                "Please verify connectivity and retry."
+            )
         elif "Thinking level" in raw_err and "not supported" in raw_err:
             error_msg = (
                 f"Gemini Model Configuration Error: {raw_err}. "
@@ -368,16 +380,29 @@ def execute_workflow(
 
         output_text = f"Workflow execution halted: {error_msg}"
 
-        # Protect provenance ledger integrity:
-        # If the workflow failed before completing its full cryptographic cycle,
-        # restore the previous valid ledger so failed network calls do not desynchronize
-        # provenance_logs.json from provenance_integrity_chain.json or trigger false tampering alerts.
-        if existing_log_backup is not None:
-            try:
-                with open(log_file_path, "w", encoding="utf-8") as f:
-                    json.dump(existing_log_backup, f, indent=4, ensure_ascii=False)
-            except Exception as restore_err:
-                print(f"[WORKFLOW WARNING] Could not restore provenance ledger backup: {restore_err}")
+        # Record structured failure event and re-seal hash chain so both failure provenance and
+        # cryptographic integrity stay valid cleanly without false tampering alerts.
+        try:
+            logger._record_event(
+                event_type="WORKFLOW_FAILED",
+                input_data=request.task_description,
+                output_data=error_msg,
+                metadata={
+                    "status": "FAILED",
+                    "execution_mode": execution_mode,
+                    "workflow_id": workflow_id,
+                    "user_id": user_id,
+                    "dataset_id": dataset_context["dataset_id"] if dataset_context else None,
+                },
+            )
+            build_hash_chain()
+        except Exception:
+            if existing_log_backup is not None:
+                try:
+                    with open(log_file_path, "w", encoding="utf-8") as f:
+                        json.dump(existing_log_backup, f, indent=4, ensure_ascii=False)
+                except Exception as restore_err:
+                    print(f"[WORKFLOW WARNING] Could not restore provenance ledger backup: {restore_err}")
 
     duration = time.time() - start_time
     completed_at = datetime.now(timezone.utc)
@@ -396,7 +421,9 @@ def execute_workflow(
         "started_at": str(started_at),
         "completed_at": str(completed_at),
         "execution_duration_seconds": round(duration, 2),
-        "model": request.model_name,
+        "model": model_name if api_key else "deterministic-fallback",
+        "provider": provider_name,
+        "execution_mode": execution_mode,
         "tools_used": tools_used,
         "dataset_id": dataset_context["dataset_id"] if dataset_context else None,
         "dataset_hash": dataset_context["sha256_hash"] if dataset_context else None,
@@ -407,6 +434,7 @@ def execute_workflow(
         ),
         "evidence_captured": evidence_text,
         "agent_output": output_text,
+        "neo4j_synced": neo4j_synced,
         "neo4j_status": neo4j_status,
         "error": error_msg,
         "total_provenance_events": len(logger.events),
@@ -428,7 +456,11 @@ def execute_workflow(
                 "evidence": evidence_text,
                 "events_count": len(logger.events),
                 "tools_used": tools_used,
-                "model_name": request.model_name,
+                "model_name": model_name if api_key else "deterministic-fallback",
+                "provider": provider_name,
+                "execution_mode": execution_mode,
+                "neo4j_synced": neo4j_synced,
+                "neo4j_status": neo4j_status,
                 "dataset_id": dataset_context["dataset_id"] if dataset_context else None,
                 "dataset_name": dataset_context["dataset_name"] if dataset_context else None,
                 "dataset_hash": dataset_context["sha256_hash"] if dataset_context else None,
@@ -458,12 +490,16 @@ def execute_workflow(
         "started_at": str(started_at),
         "completed_at": str(completed_at),
         "execution_duration": round(duration, 2),
+        "model_name": model_name if api_key else "deterministic-fallback",
+        "provider": provider_name,
+        "execution_mode": execution_mode,
         "output": output_text,
         "evidence": evidence_text,
         "provenance_events_count": len(logger.events),
         "provenance_events": logger.events,
         "report_id": report_id,
         "error": error_msg,
+        "neo4j_synced": neo4j_synced,
         "neo4j_status": neo4j_status,
         "tools_used": tools_used,
         "dataset_id": dataset_context["dataset_id"] if dataset_context else None,

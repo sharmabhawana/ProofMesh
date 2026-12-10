@@ -20,7 +20,7 @@ export default function Topbar({
     };
 
   // Pages that manage their own dedicated directory/table refresh controls
-  const hasDedicatedRefresh = ["admin", "upload", "history", "reports", "agent-explorer", "workflow"].includes(activePage);
+  const hasDedicatedRefresh = ["admin", "workflows", "reports", "workflow"].includes(activePage);
 
   return (
     <header className="topbar">

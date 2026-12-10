@@ -142,77 +142,32 @@
       "ok": true
     },
     {
-      "page": "analyzer",
+      "page": "sources",
       "viewport": "320x640",
       "ok": true
     },
     {
-      "page": "analyzer",
+      "page": "sources",
       "viewport": "375x812",
       "ok": true
     },
     {
-      "page": "analyzer",
+      "page": "sources",
       "viewport": "1366x768",
       "ok": true
     },
     {
-      "page": "create-workflow",
+      "page": "workflows",
       "viewport": "320x640",
       "ok": true
     },
     {
-      "page": "create-workflow",
+      "page": "workflows",
       "viewport": "375x812",
       "ok": true
     },
     {
-      "page": "create-workflow",
-      "viewport": "1366x768",
-      "ok": true
-    },
-    {
-      "page": "datasets",
-      "viewport": "320x640",
-      "ok": true
-    },
-    {
-      "page": "datasets",
-      "viewport": "375x812",
-      "ok": true
-    },
-    {
-      "page": "datasets",
-      "viewport": "1366x768",
-      "ok": true
-    },
-    {
-      "page": "upload",
-      "viewport": "320x640",
-      "ok": true
-    },
-    {
-      "page": "upload",
-      "viewport": "375x812",
-      "ok": true
-    },
-    {
-      "page": "upload",
-      "viewport": "1366x768",
-      "ok": true
-    },
-    {
-      "page": "history",
-      "viewport": "320x640",
-      "ok": true
-    },
-    {
-      "page": "history",
-      "viewport": "375x812",
-      "ok": true
-    },
-    {
-      "page": "history",
+      "page": "workflows",
       "viewport": "1366x768",
       "ok": true
     },
@@ -232,62 +187,17 @@
       "ok": true
     },
     {
-      "page": "agent-explorer",
+      "page": "integrity-trust",
       "viewport": "320x640",
       "ok": true
     },
     {
-      "page": "agent-explorer",
+      "page": "integrity-trust",
       "viewport": "375x812",
       "ok": true
     },
     {
-      "page": "agent-explorer",
-      "viewport": "1366x768",
-      "ok": true
-    },
-    {
-      "page": "sources",
-      "viewport": "320x640",
-      "ok": true
-    },
-    {
-      "page": "sources",
-      "viewport": "375x812",
-      "ok": true
-    },
-    {
-      "page": "sources",
-      "viewport": "1366x768",
-      "ok": true
-    },
-    {
-      "page": "integrity",
-      "viewport": "320x640",
-      "ok": true
-    },
-    {
-      "page": "integrity",
-      "viewport": "375x812",
-      "ok": true
-    },
-    {
-      "page": "integrity",
-      "viewport": "1366x768",
-      "ok": true
-    },
-    {
-      "page": "trust",
-      "viewport": "320x640",
-      "ok": true
-    },
-    {
-      "page": "trust",
-      "viewport": "375x812",
-      "ok": true
-    },
-    {
-      "page": "trust",
+      "page": "integrity-trust",
       "viewport": "1366x768",
       "ok": true
     },
@@ -318,21 +228,6 @@
     },
     {
       "page": "reports",
-      "viewport": "1366x768",
-      "ok": true
-    },
-    {
-      "page": "health",
-      "viewport": "320x640",
-      "ok": true
-    },
-    {
-      "page": "health",
-      "viewport": "375x812",
-      "ok": true
-    },
-    {
-      "page": "health",
       "viewport": "1366x768",
       "ok": true
     },
@@ -396,8 +291,10 @@
     "new_user_empty_overview": true,
     "settings_security_section_visible": true,
     "new_user_empty_graph": true,
+    "streamlined_sidebar_7_plus_settings": true,
     "analyzer_tabs_redesigned": true,
     "analyzer_csv_upload_ok": true,
+    "no_misleading_neo4j_fallback_label": true,
     "tamper_demo_ok": true,
     "manifest_generation_ok": true,
     "ai_workflow_dataset_ok": true,

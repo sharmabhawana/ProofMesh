@@ -17,21 +17,40 @@ import "./App.css";
 
 // Lazy-loaded private application pages for fast public landing & smaller initial bundle
 const Overview = lazy(() => import("./pages/Overview"));
+const DataSourcesWorkspace = lazy(() => import("./pages/DataSourcesWorkspace"));
+const WorkflowsWorkspace = lazy(() => import("./pages/WorkflowsWorkspace"));
 const WorkflowExplorer = lazy(() => import("./pages/WorkflowExplorer"));
-const IntegrityCenter = lazy(() => import("./pages/IntegrityCenter"));
-const TrustAnalytics = lazy(() => import("./pages/TrustAnalytics"));
+const IntegrityTrustWorkspace = lazy(() => import("./pages/IntegrityTrustWorkspace"));
 const ImpactAnalysis = lazy(() => import("./pages/ImpactAnalysis"));
-const DataSources = lazy(() => import("./pages/DataSources"));
-const SystemHealth = lazy(() => import("./pages/SystemHealth"));
+const Reports = lazy(() => import("./pages/Reports"));
 const Settings = lazy(() => import("./pages/Settings"));
 const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
-const CreateWorkflow = lazy(() => import("./pages/CreateWorkflow"));
-const WorkflowHistory = lazy(() => import("./pages/WorkflowHistory"));
-const UploadCenter = lazy(() => import("./pages/UploadCenter"));
-const Reports = lazy(() => import("./pages/Reports"));
-const AgentDataExplorer = lazy(() => import("./pages/AgentDataExplorer"));
-const ProvenanceAnalyzer = lazy(() => import("./pages/ProvenanceAnalyzer"));
-const DatasetExplorer = lazy(() => import("./pages/DatasetExplorer"));
+
+const SECTION_ALIASES = {
+  overview: { section: "overview" },
+  sources: { section: "sources", subTab: "analyzer" },
+  analyzer: { section: "sources", subTab: "analyzer" },
+  datasets: { section: "sources", subTab: "datasets" },
+  upload: { section: "sources", subTab: "upload" },
+  workflows: { section: "workflows", subTab: "run" },
+  "create-workflow": { section: "workflows", subTab: "run" },
+  history: { section: "workflows", subTab: "history" },
+  "agent-explorer": { section: "workflows", subTab: "events" },
+  workflow: { section: "workflow" },
+  "integrity-trust": { section: "integrity-trust", subTab: "integrity" },
+  integrity: { section: "integrity-trust", subTab: "integrity" },
+  trust: { section: "integrity-trust", subTab: "trust" },
+  impact: { section: "impact" },
+  reports: { section: "reports" },
+  settings: { section: "settings", subTab: "account" },
+  health: { section: "settings", subTab: "health" },
+  admin: { section: "admin" },
+};
+
+function resolvePrivateRoute(rawRoute) {
+  const clean = (rawRoute || "").trim().toLowerCase();
+  return SECTION_ALIASES[clean] || null;
+}
 
 const PUBLIC_PAGES = [
   "home",
@@ -46,24 +65,7 @@ const PUBLIC_PAGES = [
   "terms",
 ];
 
-const PRIVATE_PAGES = [
-  "overview",
-  "analyzer",
-  "datasets",
-  "workflow",
-  "integrity",
-  "trust",
-  "impact",
-  "sources",
-  "health",
-  "settings",
-  "admin",
-  "create-workflow",
-  "history",
-  "upload",
-  "reports",
-  "agent-explorer",
-];
+const PRIVATE_PAGES = Object.keys(SECTION_ALIASES);
 
 const AUTH_PAGES = ["login", "register", "forgot-password", "reset-password"];
 
@@ -104,8 +106,18 @@ function MainDashboard() {
 
   // Active private workspace page state with hash support
   const [activePage, setActivePage] = useState(() => {
-    const h = parseHashRoute();
-    return PRIVATE_PAGES.includes(h) ? h : "overview";
+    const resolved = resolvePrivateRoute(parseHashRoute());
+    return resolved ? resolved.section : "overview";
+  });
+  const [subTabs, setSubTabs] = useState(() => {
+    const resolved = resolvePrivateRoute(parseHashRoute());
+    return {
+      sources: resolved?.section === "sources" && resolved.subTab ? resolved.subTab : "analyzer",
+      workflows: resolved?.section === "workflows" && resolved.subTab ? resolved.subTab : "run",
+      "integrity-trust":
+        resolved?.section === "integrity-trust" && resolved.subTab ? resolved.subTab : "integrity",
+      settings: resolved?.section === "settings" && resolved.subTab ? resolved.subTab : "account",
+    };
   });
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -125,13 +137,19 @@ function MainDashboard() {
   const [backendConnected, setBackendConnected] = useState(false);
   const [lastSynced, setLastSynced] = useState(null);
 
-  // Sync browser hash navigation (supports direct URL entry cleanly)
+  // Sync browser hash navigation (supports direct URL entry & legacy deep-links cleanly)
   useEffect(() => {
     const handleHashChange = () => {
       const h = parseHashRoute();
       if (!h) return;
       if (isAuthenticated) {
-        if (PRIVATE_PAGES.includes(h)) setActivePage(h);
+        const resolved = resolvePrivateRoute(h);
+        if (resolved) {
+          setActivePage(resolved.section);
+          if (resolved.subTab) {
+            setSubTabs((prev) => ({ ...prev, [resolved.section]: resolved.subTab }));
+          }
+        }
       } else {
         if (PUBLIC_PAGES.includes(h) || AUTH_PAGES.includes(h)) {
           setUnauthRoute(h);
@@ -147,8 +165,14 @@ function MainDashboard() {
     return () => window.removeEventListener("hashchange", handleHashChange);
   }, [isAuthenticated]);
 
-  const handleNavigate = (pageId) => {
-    setActivePage(pageId);
+  const handleNavigate = (pageId, explicitSubTab = null) => {
+    const resolved = resolvePrivateRoute(pageId) || { section: "overview" };
+    const nextSection = resolved.section;
+    const nextTab = explicitSubTab || resolved.subTab;
+    setActivePage(nextSection);
+    if (nextTab) {
+      setSubTabs((prev) => ({ ...prev, [nextSection]: nextTab }));
+    }
     window.location.hash = `#/${pageId}`;
     setSidebarOpen(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -390,21 +414,34 @@ function MainDashboard() {
           />
         );
 
-      case "analyzer":
+      case "sources":
         return (
-          <ProvenanceAnalyzer
+          <DataSourcesWorkspace
+            activeTab={subTabs.sources}
+            onTabChange={(nextTab) =>
+              setSubTabs((prev) => ({ ...prev, sources: nextTab }))
+            }
+            workflowData={dashboardData.workflow}
+            integrityData={dashboardData.integrity}
+            isLoading={loading}
+            error={errors.includes("Workflow graph") ? "Data sources unavailable." : null}
+            onRefresh={fetchAllData}
             onNavigate={handleNavigate}
             onImpactWithDataset={navigateToImpactWithPreset}
             onRunWorkflowWithDataset={navigateToWorkflowWithDataset}
           />
         );
 
-      case "datasets":
+      case "workflows":
         return (
-          <DatasetExplorer
+          <WorkflowsWorkspace
+            activeTab={subTabs.workflows}
+            onTabChange={(nextTab) =>
+              setSubTabs((prev) => ({ ...prev, workflows: nextTab }))
+            }
             onNavigate={handleNavigate}
-            onImpactWithDataset={navigateToImpactWithPreset}
-            onRunWorkflowWithDataset={navigateToWorkflowWithDataset}
+            initialDatasetId={workflowDatasetId}
+            onWorkflowComplete={() => fetchAllData()}
           />
         );
 
@@ -420,23 +457,18 @@ function MainDashboard() {
           />
         );
 
-      case "integrity":
+      case "integrity-trust":
         return (
-          <IntegrityCenter
+          <IntegrityTrustWorkspace
+            activeTab={subTabs["integrity-trust"]}
+            onTabChange={(nextTab) =>
+              setSubTabs((prev) => ({ ...prev, "integrity-trust": nextTab }))
+            }
             integrityData={dashboardData.integrity}
-            isLoading={loading}
-            error={errors.includes("Integrity status") ? "Integrity endpoint error." : null}
-            onRefresh={fetchAllData}
-            onNavigate={handleNavigate}
-          />
-        );
-
-      case "trust":
-        return (
-          <TrustAnalytics
             trustData={dashboardData.trust}
             isLoading={loading}
-            error={errors.includes("Trust score") ? "Trust scoring engine error." : null}
+            integrityError={errors.includes("Integrity status") ? "Integrity endpoint error." : null}
+            trustError={errors.includes("Trust score") ? "Trust scoring engine error." : null}
             onRefresh={fetchAllData}
             onNavigate={handleNavigate}
           />
@@ -445,34 +477,25 @@ function MainDashboard() {
       case "impact":
         return (
           <ImpactAnalysis
+            key={impactPreset ? `${impactPreset.node_type}_${impactPreset.node_id}` : "default"}
             workflowData={dashboardData.workflow}
             initialSelection={impactPreset}
           />
         );
 
-      case "sources":
+      case "settings":
         return (
-          <DataSources
-            workflowData={dashboardData.workflow}
-            integrityData={dashboardData.integrity}
-            isLoading={loading}
-            error={errors.includes("Workflow graph") ? "Data sources unavailable." : null}
-            onRefresh={fetchAllData}
-          />
-        );
-
-      case "health":
-        return (
-          <SystemHealth
+          <Settings
+            activeTab={subTabs.settings}
+            onTabChange={(nextTab) =>
+              setSubTabs((prev) => ({ ...prev, settings: nextTab }))
+            }
             healthData={dashboardData.health}
             workflowData={dashboardData.workflow}
             integrityData={dashboardData.integrity}
-            onRefresh={fetchAllData}
+            onRefreshHealth={fetchAllData}
           />
         );
-
-      case "settings":
-        return <Settings />;
 
       case "admin":
         if (user?.role !== "admin") {
@@ -510,26 +533,8 @@ function MainDashboard() {
         }
         return <AdminDashboard />;
 
-      case "create-workflow":
-        return (
-          <CreateWorkflow
-            onNavigate={handleNavigate}
-            initialDatasetId={workflowDatasetId}
-            onWorkflowComplete={() => fetchAllData()}
-          />
-        );
-
-      case "history":
-        return <WorkflowHistory onNavigate={handleNavigate} />;
-
-      case "upload":
-        return <UploadCenter onNavigate={handleNavigate} />;
-
       case "reports":
         return <Reports onNavigate={handleNavigate} />;
-
-      case "agent-explorer":
-        return <AgentDataExplorer onNavigate={handleNavigate} />;
 
       default:
         return (

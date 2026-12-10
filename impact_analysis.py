@@ -806,7 +806,17 @@ def load_graph(driver, user_id: Optional[int] = None, is_admin: bool = False):
     is_cloud = parsed.scheme in ("neo4j+s", "bolt+s", "neo4j+ssc", "bolt+ssc") or (
         parsed.hostname and "databases.neo4j.io" in parsed.hostname
     )
-    session_cm = driver.session() if is_cloud else driver.session(database=NEO4J_DATABASE)
+    clean_db = (NEO4J_DATABASE or "").strip()
+    if is_cloud:
+        session_cm = (
+            driver.session(database=clean_db)
+            if clean_db and clean_db.lower() != "proofmesh"
+            else driver.session()
+        )
+    elif clean_db:
+        session_cm = driver.session(database=clean_db)
+    else:
+        session_cm = driver.session()
 
     with session_cm as session:
         raw_nodes = {}
@@ -1037,23 +1047,24 @@ def attribute_changes_to_source(integrity_result, start_node, node_type):
         )
         return attribution
 
-    if node_type != "DataSource":
+    if node_type not in ("DataSource", "Dataset"):
         attribution["status"] = "SOURCE_ATTRIBUTION_NOT_IMPLEMENTED"
         attribution["explanation"] = (
-            "Automatic source attribution is implemented for DataSource "
+            "Automatic source attribution is implemented for DataSource and Dataset "
             "nodes only. The integrity check failed, but the selected "
-            "node is not a DataSource."
+            "node is not a DataSource or Dataset."
         )
         return attribution
 
     properties = start_node["properties"]
-    selected_source_id = properties.get("source_id")
+    selected_source_id = (
+        properties.get("dataset_id")
+        if node_type == "Dataset"
+        else properties.get("source_id")
+    )
 
     if selected_source_id is None:
-        selected_source_id = properties.get("id")
-
-    if selected_source_id is None:
-        selected_source_id = properties.get("name")
+        selected_source_id = properties.get("source_id") or properties.get("id") or properties.get("name")
 
     if selected_source_id is None:
         attribution["status"] = "SOURCE_ID_MISSING"

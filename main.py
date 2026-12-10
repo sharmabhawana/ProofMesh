@@ -216,6 +216,23 @@ def home():
 # 8. HEALTH CHECK ENDPOINT
 # ============================================================
 
+def _open_neo4j_session(driver):
+    """Open a Neo4j session compatible with both AuraDB cloud instances and local DBs."""
+    from urllib.parse import urlparse
+    parsed = urlparse(NEO4J_URI)
+    is_cloud = parsed.scheme in ("neo4j+s", "bolt+s", "neo4j+ssc", "bolt+ssc") or (
+        parsed.hostname and "databases.neo4j.io" in parsed.hostname
+    )
+    clean_db = (NEO4J_DATABASE or "").strip()
+    if is_cloud:
+        if clean_db and clean_db.lower() != "proofmesh":
+            return driver.session(database=clean_db)
+        return driver.session()
+    if clean_db:
+        return driver.session(database=clean_db)
+    return driver.session()
+
+
 def _check_neo4j_health() -> dict:
     """
     Lightweight Neo4j connectivity probe for the health endpoint.
@@ -249,7 +266,7 @@ def _check_neo4j_health() -> dict:
 
         # Driver + read-only query check
         driver = GraphDatabase.driver(uri, auth=(user, password))
-        with driver.session(database=db) as session:
+        with _open_neo4j_session(driver) as session:
             result = session.run("RETURN 1 AS connection_test").single()
             if result is None or result["connection_test"] != 1:
                 return {"status": "disconnected", "reason": "Unexpected query result"}
@@ -316,18 +333,31 @@ def public_overview():
 def get_workflow_graph(current_user: dict = Depends(get_current_user)):
 
     driver = None
+    neo4j_error = None
     try:
         driver = get_neo4j_driver()
-    except HTTPException:
+    except HTTPException as exc:
         driver = None
+        neo4j_error = exc.detail
 
     if current_user.get("role") != "admin":
         try:
-            raw_nodes, raw_edges = load_graph(
-                driver,
-                user_id=current_user["id"],
-                is_admin=False,
-            )
+            used_neo4j = driver is not None
+            try:
+                raw_nodes, raw_edges = load_graph(
+                    driver,
+                    user_id=current_user["id"],
+                    is_admin=False,
+                )
+            except Exception as neo_exc:
+                used_neo4j = False
+                neo4j_error = str(neo_exc)
+                raw_nodes, raw_edges = load_graph(
+                    None,
+                    user_id=current_user["id"],
+                    is_admin=False,
+                )
+
             formatted_nodes = [
                 {
                     "id": nid,
@@ -344,13 +374,21 @@ def get_workflow_graph(current_user: dict = Depends(get_current_user)):
                 }
                 for edge in raw_edges
             ]
+            is_empty = len(formatted_nodes) == 0
+            source_label = (
+                ("neo4j_live_empty" if is_empty else "neo4j_live")
+                if used_neo4j
+                else "local_storage_offline"
+            )
             return {
                 "total_nodes": len(formatted_nodes),
                 "total_relationships": len(formatted_rels),
                 "nodes": formatted_nodes,
                 "relationships": formatted_rels,
-                "source": "neo4j_user_scoped" if driver is not None else "db_user_scoped",
-                "is_empty": len(formatted_nodes) == 0,
+                "source": source_label,
+                "neo4j_synced": bool(used_neo4j),
+                "neo4j_error": neo4j_error,
+                "is_empty": is_empty,
             }
         finally:
             if driver is not None:
@@ -361,7 +399,7 @@ def get_workflow_graph(current_user: dict = Depends(get_current_user)):
 
     if driver is not None:
         try:
-            with driver.session(database=NEO4J_DATABASE) as session:
+            with _open_neo4j_session(driver) as session:
                 query = """
                 MATCH (n)
                 OPTIONAL MATCH (n)-[r]->(m)
@@ -407,10 +445,12 @@ def get_workflow_graph(current_user: dict = Depends(get_current_user)):
                         "total_relationships": len(relationships),
                         "nodes": list(nodes.values()),
                         "relationships": relationships,
-                        "source": "neo4j_live"
+                        "source": "neo4j_live",
+                        "neo4j_synced": True,
+                        "is_empty": False,
                     }
-        except Exception:
-            pass
+        except Exception as neo_exc:
+            neo4j_error = str(neo_exc)
         finally:
             driver.close()
 
@@ -477,6 +517,9 @@ def get_workflow_graph(current_user: dict = Depends(get_current_user)):
             "nodes": formatted_nodes,
             "relationships": formatted_rels,
             "source": "provenance_ledger_local",
+            "neo4j_synced": False,
+            "neo4j_error": neo4j_error,
+            "is_empty": False,
         }
 
     return {
@@ -484,7 +527,10 @@ def get_workflow_graph(current_user: dict = Depends(get_current_user)):
         "total_relationships": 0,
         "nodes": [],
         "relationships": [],
-        "source": "empty",
+        "source": "neo4j_live_empty" if driver is not None and neo4j_error is None else "empty",
+        "neo4j_synced": bool(driver is not None and neo4j_error is None),
+        "neo4j_error": neo4j_error,
+        "is_empty": True,
     }
 
 

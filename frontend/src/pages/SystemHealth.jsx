@@ -36,8 +36,16 @@ export default function SystemHealth({
   const isPostgres = dbInfo.url_type === "postgresql";
   const isDbConnected = dbInfo.status === "connected";
 
-  const isNeo4jLive = workflowData?.source === "neo4j_live" || healthData?.neo4j?.status === "connected";
-  const isNeo4jFallback = workflowData?.source === "provenance_ledger_local";
+  const isNeo4jLive =
+    healthData?.neo4j?.status === "connected" ||
+    workflowData?.source === "neo4j_live" ||
+    workflowData?.source === "neo4j_live_empty" ||
+    workflowData?.neo4j_synced === true;
+  const isNeo4jFallback =
+    !isNeo4jLive &&
+    (workflowData?.source === "local_storage_offline" ||
+      workflowData?.source === "provenance_ledger_local" ||
+      workflowData?.neo4j_synced === false);
 
   const services = [
     {
@@ -75,17 +83,18 @@ export default function SystemHealth({
       status: isNeo4jLive
         ? "CONNECTED (Live Neo4j)"
         : isNeo4jFallback
-        ? "ACTIVE (Verified Provenance Ledger)"
-        : workflowData?.nodes
-        ? "CONNECTED"
+        ? "LOCAL ONLY (Neo4j Unavailable)"
         : "UNAVAILABLE",
-      isHealthy: !!workflowData?.nodes,
+      isHealthy: isNeo4jLive,
       icon: Database,
       details: [
-        { label: "Data Pipeline", value: isNeo4jLive ? "Neo4j Live Bolt Server" : "Verified Provenance Ledger" },
+        {
+          label: "Graph Pipeline",
+          value: isNeo4jLive ? "Live Neo4j Driver" : "Local PostgreSQL + Provenance Ledger",
+        },
         { label: "Indexed Nodes", value: `${workflowData?.total_nodes ?? workflowData?.nodes?.length ?? 0} Nodes` },
         { label: "Relationships", value: `${workflowData?.total_relationships ?? workflowData?.relationships?.length ?? 0} Edges` },
-        { label: "Graph Database", value: healthData?.neo4j?.database || "proofmesh" },
+        { label: "Graph Database", value: healthData?.neo4j?.database || "neo4j" },
       ],
     },
     {

@@ -1471,3 +1471,77 @@ def test_google_oauth_access_token_and_account_switching(monkeypatch):
         json={"access_token": "ya29." + "c" * 30, "portal": "unified", "remember_me": True},
     )
     assert r_bad_aud.status_code == 401
+
+
+def test_honest_neo4j_status_and_failed_workflow_event_preservation(monkeypatch):
+    from unittest.mock import patch
+    from provenance_integrity import verify_saved_chain
+
+    log_path = Path("provenance_logs.json")
+    chain_path = Path("provenance_integrity_chain.json")
+    log_backup = log_path.read_text(encoding="utf-8") if log_path.exists() else None
+    chain_backup = chain_path.read_text(encoding="utf-8") if chain_path.exists() else None
+
+    try:
+        initialize_database()
+        local_client = TestClient(main.app)
+        ts = int(time.time() * 1000)
+
+        pw = "PipeTest#2026!"
+        mail = f"pipe_{ts}@proofmesh.local"
+        assert local_client.post(
+            "/api/auth/register",
+            json={"username": f"pipe_{ts}", "email": mail, "password": pw, "full_name": "Pipeline User"},
+        ).status_code == 201
+        tok = local_client.post("/api/auth/login", data={"username": mail, "password": pw}).json()["access_token"]
+        hdrs = {"Authorization": f"Bearer {tok}"}
+
+        # 1. Offline mode (no Gemini key, no Neo4j password): explicit honest metadata
+        monkeypatch.setenv("GEMINI_API_KEY", "")
+        monkeypatch.setenv("NEO4J_PASSWORD", "")
+        monkeypatch.setattr(main, "NEO4J_PASSWORD", None)
+
+        r_off = local_client.post(
+            "/api/workflows/run",
+            headers=hdrs,
+            json={
+                "workflow_name": "Offline Check Workflow",
+                "task_description": "Verify offline execution mode and Neo4j status reporting.",
+            },
+        )
+        assert r_off.status_code == 201, r_off.text
+        d_off = r_off.json()
+        assert d_off["status"] == "completed"
+        assert d_off["execution_mode"] == "offline_tool_fallback"
+        assert d_off["neo4j_synced"] is False
+        assert "offline" in d_off["neo4j_status"].lower()
+
+        g_off = local_client.get("/api/workflow-graph", headers=hdrs).json()
+        assert g_off["neo4j_synced"] is False
+        assert g_off["source"] == "local_storage_offline"
+
+        # 2. Failed Gemini call preserves diagnostic error AND WORKFLOW_FAILED event without breaking SHA-256 chain
+        monkeypatch.setenv("GEMINI_API_KEY", "fake-key-for-timeout-test")
+        with patch("langchain_google_genai.chat_models.ChatGoogleGenerativeAI.invoke") as mock_invoke:
+            mock_invoke.side_effect = TimeoutError("Gemini upstream request timed out after 45s")
+            r_fail = local_client.post(
+                "/api/workflows/run",
+                headers=hdrs,
+                json={
+                    "workflow_name": "Timeout Diagnostic Run",
+                    "task_description": "Trigger simulated timeout to verify failure provenance.",
+                    "model_name": "gemini-3.5-flash-lite",
+                },
+            )
+        assert r_fail.status_code == 201, r_fail.text
+        d_fail = r_fail.json()
+        assert d_fail["status"] == "failed"
+        assert "Timeout" in d_fail["error"]
+        ev_types = [ev.get("event_type") for ev in d_fail["provenance_events"]]
+        assert "WORKFLOW_FAILED" in ev_types
+        assert verify_saved_chain() is True
+    finally:
+        if log_backup is not None:
+            log_path.write_text(log_backup, encoding="utf-8")
+        if chain_backup is not None:
+            chain_path.write_text(chain_backup, encoding="utf-8")

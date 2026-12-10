@@ -95,11 +95,20 @@ export default function WorkflowExplorer({
             <strong>
               {workflowData?.source === "neo4j_live"
                 ? "Live Neo4j Graph Database"
-                : workflowData?.source === "provenance_ledger_local"
-                ? "Recorded Provenance Ledger"
-                : "Empty / Unavailable Graph"}
+                : workflowData?.source === "neo4j_live_empty"
+                ? "Live Neo4j Connected (Empty Workspace)"
+                : workflowData?.source === "local_storage_offline" ||
+                  workflowData?.source === "provenance_ledger_local"
+                ? "Local Database & Provenance Ledger (Neo4j Unavailable)"
+                : "Empty Workspace"}
             </strong>
           </p>
+          {workflowData?.neo4j_synced === false && nodes.length > 0 && (
+            <p style={{ fontSize: "11px", color: "#f59e0b", margin: "4px 0 0" }}>
+              Neo4j graph sync is unavailable right now
+              {workflowData?.neo4j_error ? ` (${workflowData.neo4j_error})` : ""} — showing verified local provenance records instead.
+            </p>
+          )}
         </div>
 
         {/* Filter & Search Bar */}
@@ -327,15 +336,23 @@ export default function WorkflowExplorer({
             </div>
 
             {/* Quick Actions */}
-            {(selectedNode.type === "DataSource" || selectedNode.type === "Agent") && (
+            {["DataSource", "Dataset", "Agent", "Workflow"].includes(selectedNode.type) && (
               <button
                 type="button"
                 className="button button-primary"
                 onClick={() => {
                   if (onNavigateToImpact) {
+                    const p = selectedNode.properties || {};
+                    const semanticId =
+                      p.dataset_id ||
+                      p.source_id ||
+                      p.workflow_id ||
+                      p.agent_id ||
+                      p.id ||
+                      selectedNode.id;
                     onNavigateToImpact({
                       node_type: selectedNode.type,
-                      node_id: selectedNode.id,
+                      node_id: String(semanticId),
                     });
                   }
                 }}
