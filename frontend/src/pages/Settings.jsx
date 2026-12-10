@@ -1,4 +1,5 @@
 import { useState } from "react";
+import apiClient from "../services/api";
 import {
   User,
   Globe,
@@ -581,7 +582,8 @@ export default function Settings({
         </form>
       </article>
 
-      {/* API & Security Details */}
+      {/* API & Security Details (Admin Only) */}
+      {user?.role === "admin" && (
       <article
         className="panel"
         style={{
@@ -644,6 +646,7 @@ export default function Settings({
           </div>
         </div>
       </article>
+      )}
 
       {/* Interface & Theme Preferences */}
       <article
@@ -758,9 +761,112 @@ export default function Settings({
           </button>
         </div>
       </article>
+
+      <DeleteAccountCard hasPassword={Boolean(user?.has_password)} onDeleted={logout} />
         </>
       )}
     </div>
+  );
+}
+
+function DeleteAccountCard({ hasPassword, onDeleted }) {
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState("");
+  const [confirmText, setConfirmText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  const handleDelete = async (e) => {
+    e.preventDefault();
+    setError(null);
+    if (confirmText.trim().toUpperCase() !== "DELETE") {
+      setError("Please type DELETE to confirm permanent account deletion.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await apiClient.delete("/api/auth/account", {
+        data: {
+          password: hasPassword ? password : null,
+          confirmation: confirmText.trim(),
+        },
+      });
+      onDeleted();
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Unable to delete account. Please verify your credentials.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <article className="panel" style={{ borderColor: "rgba(239, 68, 68, 0.35)" }}>
+      <header className="panel-header">
+        <div>
+          <span className="eyebrow" style={{ color: "#ef4444" }}>Danger Zone</span>
+          <h2>Delete Account</h2>
+        </div>
+      </header>
+      <p style={{ fontSize: "13px", color: "var(--muted)", marginTop: 0 }}>
+        Permanently delete your ProofMesh account and associated profile credentials. This action cannot be undone.
+      </p>
+      {!open ? (
+        <button
+          type="button"
+          className="button button-danger"
+          onClick={() => setOpen(true)}
+          style={{ height: "38px" }}
+        >
+          <Trash2 size={16} />
+          <span>Delete Account</span>
+        </button>
+      ) : (
+        <form onSubmit={handleDelete} style={{ display: "grid", gap: "12px", maxWidth: "420px" }}>
+          {error && (
+            <div style={{ padding: "10px 12px", borderRadius: "8px", background: "rgba(239,68,68,0.1)", color: "#ef4444", fontSize: "12.5px" }}>
+              {error}
+            </div>
+          )}
+          {hasPassword && (
+            <div>
+              <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>
+                Current Password *
+              </label>
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+                placeholder="Enter your password"
+                style={{ width: "100%", padding: "9px 12px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)" }}
+              />
+            </div>
+          )}
+          <div>
+            <label style={{ display: "block", fontSize: "12px", fontWeight: 600, marginBottom: "4px" }}>
+              Type DELETE to confirm *
+            </label>
+            <input
+              type="text"
+              value={confirmText}
+              onChange={(e) => setConfirmText(e.target.value)}
+              required
+              placeholder="DELETE"
+              style={{ width: "100%", padding: "9px 12px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)" }}
+            />
+          </div>
+          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+            <button type="submit" className="button button-danger" disabled={busy}>
+              <Trash2 size={15} />
+              <span>{busy ? "Deleting..." : "Confirm Permanent Deletion"}</span>
+            </button>
+            <button type="button" className="button button-secondary" onClick={() => { setOpen(false); setError(null); }}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+    </article>
   );
 }
 

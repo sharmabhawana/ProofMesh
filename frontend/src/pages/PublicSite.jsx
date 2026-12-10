@@ -209,7 +209,7 @@ export default function PublicSite({
       <div className="public-section-head">
         <span className="badge">About ProofMesh</span>
         <h2>Why Verifiable Provenance Matters for AI Agents</h2>
-        <p>Built as a B.Tech Computer Science Minor Degree Project focused on transparency, reproducibility, and cryptographic accountability.</p>
+        <p>Focused on transparency, reproducibility, and cryptographic accountability for autonomous AI workflows.</p>
       </div>
       <div className="panel public-demo-card">
         <h3>Bridging Data Integrity and Autonomous Decisions</h3>
@@ -491,7 +491,7 @@ export default function PublicSite({
           </div>
         </div>
         <div className="public-footer-bottom">
-          <span>© 2026 ProofMesh · B.Tech Minor Degree Project</span>
+          <span>© 2026 ProofMesh. All rights reserved.</span>
           <span>Cryptographic Verification &amp; Lineage Transparency</span>
         </div>
       </footer>

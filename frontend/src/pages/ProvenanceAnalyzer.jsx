@@ -27,18 +27,50 @@ const STATUS_STYLE = {
 
 export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, onRunWorkflowWithDataset }) {
   const [datasets, setDatasets] = useState([]);
-  const [activeResult, setActiveResult] = useState(null);
+  const [resultsByMode, setResultsByMode] = useState({
+    upload: null,
+    url: null,
+    compare_url: null,
+  });
   const [inputTab, setInputTab] = useState("upload"); // "upload" | "url" | "compare_url"
+  const activeResult = resultsByMode[inputTab];
+  const setActiveResult = (valOrUpdater) => {
+    setResultsByMode((prev) => ({
+      ...prev,
+      [inputTab]: typeof valOrUpdater === "function" ? valOrUpdater(prev[inputTab]) : valOrUpdater,
+    }));
+  };
 
-  // Form states
-  const [file, setFile] = useState(null);
-  const [sourceUrl, setSourceUrl] = useState("");
-  const [datasetName, setDatasetName] = useState("");
-  const [declaredOrigin, setDeclaredOrigin] = useState("");
-  const [publisher, setPublisher] = useState("");
-  const [licenseStr, setLicenseStr] = useState("");
-  const [versionStr, setVersionStr] = useState("");
-  const [targetFile, setTargetFile] = useState("");
+  // Independent form state per mode ("upload" | "url" | "compare_url")
+  const EMPTY_MODE_FORM = {
+    file: null,
+    sourceUrl: "",
+    datasetName: "",
+    declaredOrigin: "",
+    publisher: "",
+    licenseStr: "",
+    versionStr: "",
+    targetFile: "",
+  };
+  const [forms, setForms] = useState({
+    upload: { ...EMPTY_MODE_FORM },
+    url: { ...EMPTY_MODE_FORM },
+    compare_url: { ...EMPTY_MODE_FORM },
+  });
+  const activeForm = forms[inputTab];
+  const { file, sourceUrl, datasetName, declaredOrigin, publisher, licenseStr, versionStr, targetFile } = activeForm;
+  const updateActiveForm = (field, value) => {
+    setForms((prev) => ({
+      ...prev,
+      [inputTab]: { ...prev[inputTab], [field]: value },
+    }));
+  };
+  const resetModeForm = (mode) => {
+    setForms((prev) => ({
+      ...prev,
+      [mode]: { ...EMPTY_MODE_FORM },
+    }));
+  };
 
   // Compare two stored datasets
   const [cmpA, setCmpA] = useState("");
@@ -70,7 +102,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
         if (!active) return;
         const rows = list || [];
         setDatasets(rows);
-        if (rows.length > 0) setActiveResult(rows[0]);
+        if (rows.length > 0) setResultsByMode((prev) => ({ ...prev, upload: rows[0] }));
         if (rows.length >= 2) {
           setCmpA(rows[0].dataset_id);
           setCmpB(rows[1].dataset_id);
@@ -135,7 +167,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
       }
       setActiveResult(res);
       setNotice(`Analysis complete: ${res.verification_status} (${res.filename})`);
-      setFile(null);
+      resetModeForm(inputTab);
       await refreshDatasets();
     } catch (err) {
       setError(err?.response?.data?.detail || "Dataset analysis failed.");
@@ -299,19 +331,19 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
             {[
               {
                 id: "upload",
-                label: "1. Upload a Dataset",
+                label: "Upload Dataset",
                 hint: "Upload a CSV, JSON, JSONL, TXT, or ZIP dataset from your computer to compute its SHA-256 fingerprint and create a verifiable provenance record.",
                 icon: UploadCloud,
               },
               {
                 id: "url",
-                label: "2. Analyze Online Source",
+                label: "Analyze Online Source",
                 hint: "Provide an HTTPS dataset URL to fetch it via SSRF-protected inspection, hash its bytes, and record observed origin metadata.",
                 icon: Globe,
               },
               {
                 id: "compare_url",
-                label: "3. Compare File with Source",
+                label: "Compare with Source",
                 hint: "Compare a local dataset file byte-for-byte against an authoritative online reference URL to verify authenticity and detect tampering.",
                 icon: GitCompare,
               },
@@ -360,9 +392,10 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                   Local Dataset File (CSV, JSON, JSONL, TXT, ZIP · Max 25 MB) *
                 </label>
                 <input
+                  key={inputTab}
                   type="file"
                   accept=".csv,.json,.jsonl,.txt,.zip"
-                  onChange={(e) => setFile(e.target.files?.[0] || null)}
+                  onChange={(e) => updateActiveForm("file", e.target.files?.[0] || null)}
                   style={{ width: "100%", fontSize: "12px" }}
                 />
               </div>
@@ -377,7 +410,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                   type="url"
                   placeholder="https://example.org/datasets/sample.csv"
                   value={sourceUrl}
-                  onChange={(e) => setSourceUrl(e.target.value)}
+                  onChange={(e) => updateActiveForm("sourceUrl", e.target.value)}
                   style={{ width: "100%", padding: "9px 12px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12.5px" }}
                 />
               </div>
@@ -396,7 +429,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                   type="text"
                   placeholder="e.g. Sales Metrics Q4"
                   value={datasetName}
-                  onChange={(e) => setDatasetName(e.target.value)}
+                  onChange={(e) => updateActiveForm("datasetName", e.target.value)}
                   style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12px" }}
                 />
               </div>
@@ -408,7 +441,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                   type="text"
                   placeholder="Optional inner filename"
                   value={targetFile}
-                  onChange={(e) => setTargetFile(e.target.value)}
+                  onChange={(e) => updateActiveForm("targetFile", e.target.value)}
                   style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12px" }}
                 />
               </div>
@@ -423,7 +456,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                   type="text"
                   placeholder="Optional publisher or source"
                   value={publisher}
-                  onChange={(e) => setPublisher(e.target.value)}
+                  onChange={(e) => updateActiveForm("publisher", e.target.value)}
                   style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12px" }}
                 />
               </div>
@@ -435,7 +468,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                   type="text"
                   placeholder="CC BY 4.0"
                   value={licenseStr}
-                  onChange={(e) => setLicenseStr(e.target.value)}
+                  onChange={(e) => updateActiveForm("licenseStr", e.target.value)}
                   style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12px" }}
                 />
               </div>
@@ -450,7 +483,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                   type="text"
                   placeholder="Optional reference note"
                   value={declaredOrigin}
-                  onChange={(e) => setDeclaredOrigin(e.target.value)}
+                  onChange={(e) => updateActiveForm("declaredOrigin", e.target.value)}
                   style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12px" }}
                 />
               </div>
@@ -462,7 +495,7 @@ export default function ProvenanceAnalyzer({ onNavigate, onImpactWithDataset, on
                   type="text"
                   placeholder="v1.0"
                   value={versionStr}
-                  onChange={(e) => setVersionStr(e.target.value)}
+                  onChange={(e) => updateActiveForm("versionStr", e.target.value)}
                   style={{ width: "100%", padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12px" }}
                 />
               </div>

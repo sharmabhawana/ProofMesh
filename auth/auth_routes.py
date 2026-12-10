@@ -1196,3 +1196,40 @@ def admin_reset_password(data: ResetPasswordRequest):
             "You can now sign in to the Admin Portal with your new credentials."
         )
     }
+
+
+class DeleteAccountRequest(BaseModel):
+    password: Optional[str] = None
+    confirmation: str
+
+
+@router.delete("/account")
+async def delete_own_account(
+    payload: DeleteAccountRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Permanently delete the authenticated user's ProofMesh account."""
+    if (payload.confirmation or "").strip().upper() != "DELETE":
+        raise HTTPException(status_code=400, detail="Type DELETE to confirm account deletion.")
+
+    user_id = current_user.get("id")
+    user_record = get_user_by_id(user_id)
+    if not user_record:
+        raise HTTPException(status_code=404, detail="Account not found.")
+
+    stored_hash = user_record.get("password_hash")
+    if stored_hash:
+        if not payload.password or not verify_password(payload.password, stored_hash):
+            raise HTTPException(status_code=401, detail="Invalid password. Account deletion cancelled.")
+
+    from auth.db_session import get_db_session
+    from auth.models import UserAccount
+
+    with get_db_session() as db:
+        acct = db.query(UserAccount).filter(UserAccount.id == user_id).first()
+        if not acct:
+            raise HTTPException(status_code=404, detail="Account not found.")
+        db.delete(acct)
+        db.commit()
+
+    return {"status": "deleted", "message": "Your ProofMesh account has been permanently deleted."}
