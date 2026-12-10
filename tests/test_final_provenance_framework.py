@@ -1540,6 +1540,30 @@ def test_honest_neo4j_status_and_failed_workflow_event_preservation(monkeypatch)
         ev_types = [ev.get("event_type") for ev in d_fail["provenance_events"]]
         assert "WORKFLOW_FAILED" in ev_types
         assert verify_saved_chain() is True
+
+        # 3. Direct import + mocked driver check for Neo4jProvenanceLoader (catches missing typing imports immediately)
+        from unittest.mock import MagicMock
+        import neo4j_loader
+        loader_inst = object.__new__(neo4j_loader.Neo4jProvenanceLoader)
+        loader_inst.uri = "neo4j+s://example.databases.neo4j.io"
+        loader_inst.username = "neo4j"
+        loader_inst.password = "mock"
+        loader_inst.database = "proofmesh"
+        mock_driver = MagicMock()
+        mock_sess = MagicMock()
+        mock_driver.session.return_value.__enter__.return_value = mock_sess
+        loader_inst.driver = mock_driver
+        loader_inst.link_dataset_workflow_decision(
+            dataset_id="ds_mock",
+            workflow_id="wf_mock",
+            workflow_name="Mock WF",
+            tool_id="dataset_analysis_tool",
+            evidence_summary="ok",
+            decision_summary="ok",
+            owner_user_id=99,
+            model_name="gemini-3.5-flash-lite",
+        )
+        assert mock_sess.run.called
     finally:
         if log_backup is not None:
             log_path.write_text(log_backup, encoding="utf-8")

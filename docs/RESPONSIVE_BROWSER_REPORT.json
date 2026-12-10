@@ -298,7 +298,6 @@
     "tamper_demo_ok": true,
     "manifest_generation_ok": true,
     "ai_workflow_dataset_ok": true,
-    "ml_train_generic_ok": true,
     "workflow_history_loaded": true,
     "admin_console_loaded": true
   },

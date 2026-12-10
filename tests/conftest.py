@@ -76,7 +76,7 @@ def isolated_db(tmp_path):
         yield eng
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def preserve_provenance_ledger():
     """Snapshot and restore production provenance_logs.json, hash chain, and generated_reports."""
     from provenance_integrity import CHAIN_FILE, LOG_FILE

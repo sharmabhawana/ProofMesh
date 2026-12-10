@@ -1,19 +1,19 @@
 {
     "algorithm": "SHA-256",
     "description": "Hash chain for ProofMesh provenance records",
-    "record_count": 8,
+    "record_count": 6,
     "genesis_hash": "0000000000000000000000000000000000000000000000000000000000000000",
-    "chain_head": "8df3b31f6852edb1cc1290a2a4e632ef0a0c2ec524862bc78c7422e58f23a818",
+    "chain_head": "afc3511e6efb37bf5b5a4f58027b0303f3d569a80d97c0eb9030bb237df38dea",
     "records": [
         {
             "sequence": 1,
-            "event_id": "6b72ffeb-892c-439f-9879-7da9736a69cd",
+            "event_id": "da63406b-23da-4606-9c3a-af4e57cb4747",
             "event_type": "MODEL_DETAILS",
             "previous_hash": "0000000000000000000000000000000000000000000000000000000000000000",
             "event": {
-                "event_id": "6b72ffeb-892c-439f-9879-7da9736a69cd",
-                "workflow_id": "wf_19b0f5d6ae38",
-                "timestamp": "2026-12-05T09:58:15.547973+00:00",
+                "event_id": "da63406b-23da-4606-9c3a-af4e57cb4747",
+                "workflow_id": "wf_7e958f89cdcd",
+                "timestamp": "2026-12-10T09:26:06.835300+00:00",
                 "event_type": "MODEL_DETAILS",
                 "agent": "ProofMesh-Agent",
                 "model": "gemini-3.5-flash-lite",
@@ -23,45 +23,50 @@
                 "metadata": {
                     "model": "gemini-3.5-flash-lite",
                     "provider": "Google Gemini",
+                    "execution_mode": "gemini_live",
                     "integration": "LangChain",
-                    "workflow_id": "wf_19b0f5d6ae38",
-                    "operator": "admin"
+                    "workflow_id": "wf_7e958f89cdcd",
+                    "operator": "qa_tester_1210",
+                    "user_id": 81,
+                    "dataset_id": null
                 }
             },
-            "record_hash": "f7c6a07945712c44fa0a12b8112cfe4ad7f37b29cf1bc04e114f4698b74f22c6"
+            "record_hash": "a897f6cbe67bfb14d6cbedd5f15674b6b9b04d80bb953d43e35545cb81293a2d"
         },
         {
             "sequence": 2,
-            "event_id": "15e75cb6-7cc5-464c-a5b4-b11933e81ce6",
+            "event_id": "81267093-fae7-49f7-b0e4-e2959bdc5285",
             "event_type": "LLM_CALL_START",
-            "previous_hash": "f7c6a07945712c44fa0a12b8112cfe4ad7f37b29cf1bc04e114f4698b74f22c6",
+            "previous_hash": "a897f6cbe67bfb14d6cbedd5f15674b6b9b04d80bb953d43e35545cb81293a2d",
             "event": {
-                "event_id": "15e75cb6-7cc5-464c-a5b4-b11933e81ce6",
-                "workflow_id": "wf_19b0f5d6ae38",
-                "timestamp": "2026-12-05T09:58:15.549544+00:00",
+                "event_id": "81267093-fae7-49f7-b0e4-e2959bdc5285",
+                "workflow_id": "wf_7e958f89cdcd",
+                "timestamp": "2026-12-10T09:26:06.839094+00:00",
                 "event_type": "LLM_CALL_START",
                 "agent": "ProofMesh-Agent",
                 "model": "gemini-3.5-flash-lite",
                 "tool": null,
-                "input": "Verify provenance tracking and explain how SHA-256 hash chaining detects tampering.",
+                "input": "Explain how provenance tracking improves reliability and reduces hallucination in AI agents in 3 short points.",
                 "output": null,
                 "metadata": {
                     "model": "gemini-3.5-flash-lite",
                     "provider": "Google Gemini",
-                    "workflow_id": "wf_19b0f5d6ae38"
+                    "workflow_id": "wf_7e958f89cdcd",
+                    "user_id": 81,
+                    "dataset_id": null
                 }
             },
-            "record_hash": "c9dd456286c8f1bd0f7d93159e842280d9a769a0c0c9b022d0649c68c5a242b2"
+            "record_hash": "729c108dcd43533608cd72ff90307e50b260b884a0f1c57bbc526201b80f5165"
         },
         {
             "sequence": 3,
-            "event_id": "cb862ff3-32b1-4096-994b-e09576a441b1",
+            "event_id": "288cb5c4-c85b-4f1e-be47-d3cebd0923c7",
             "event_type": "TOOL_START",
-            "previous_hash": "c9dd456286c8f1bd0f7d93159e842280d9a769a0c0c9b022d0649c68c5a242b2",
+            "previous_hash": "729c108dcd43533608cd72ff90307e50b260b884a0f1c57bbc526201b80f5165",
             "event": {
-                "event_id": "cb862ff3-32b1-4096-994b-e09576a441b1",
-                "workflow_id": "wf_19b0f5d6ae38",
-                "timestamp": "2026-12-05T09:58:18.029310+00:00",
+                "event_id": "288cb5c4-c85b-4f1e-be47-d3cebd0923c7",
+                "workflow_id": "wf_7e958f89cdcd",
+                "timestamp": "2026-12-10T09:26:09.474478+00:00",
                 "event_type": "TOOL_START",
                 "agent": "ProofMesh-Agent",
                 "model": null,
@@ -69,21 +74,21 @@
                 "input": "{'topic': 'provenance'}",
                 "output": null,
                 "metadata": {
-                    "run_id": "01a245a3-e2ad-7ae2-8469-9979e36273e3",
-                    "workflow_id": "wf_19b0f5d6ae38"
+                    "run_id": "01a25f46-4142-7000-a810-12eeb5cca037",
+                    "workflow_id": "wf_7e958f89cdcd"
                 }
             },
-            "record_hash": "c0e515a8e80bea68b2356d59ca1601f506abef6390439840775c8750e484ec31"
+            "record_hash": "827a0fcc9eee6d8535ef576e185cb53de0fd67ab05a65681ec6bb89f2ab6b445"
         },
         {
             "sequence": 4,
-            "event_id": "59d85057-919c-4880-beed-4e677234e35f",
+            "event_id": "061d01e7-909a-42fd-be2d-9e3ba1f12ed8",
             "event_type": "TOOL_END",
-            "previous_hash": "c0e515a8e80bea68b2356d59ca1601f506abef6390439840775c8750e484ec31",
+            "previous_hash": "827a0fcc9eee6d8535ef576e185cb53de0fd67ab05a65681ec6bb89f2ab6b445",
             "event": {
-                "event_id": "59d85057-919c-4880-beed-4e677234e35f",
-                "workflow_id": "wf_19b0f5d6ae38",
-                "timestamp": "2026-12-05T09:58:18.031117+00:00",
+                "event_id": "061d01e7-909a-42fd-be2d-9e3ba1f12ed8",
+                "workflow_id": "wf_7e958f89cdcd",
+                "timestamp": "2026-12-10T09:26:09.477201+00:00",
                 "event_type": "TOOL_END",
                 "agent": "ProofMesh-Agent",
                 "model": null,
@@ -91,21 +96,21 @@
                 "input": null,
                 "output": "Provenance is the recorded history of the origin, processing, and transformation of information.",
                 "metadata": {
-                    "run_id": "01a245a3-e2ad-7ae2-8469-9979e36273e3",
-                    "workflow_id": "wf_19b0f5d6ae38"
+                    "run_id": "01a25f46-4142-7000-a810-12eeb5cca037",
+                    "workflow_id": "wf_7e958f89cdcd"
                 }
             },
-            "record_hash": "6df8ef398be76dc81e76e2e0ea56039cdb02e1f612b2059c1630fd9b3baea77c"
+            "record_hash": "943209b5a4da3241281f08616c1550c6f2d9cc1848f9b1af00c404b0377f415f"
         },
         {
             "sequence": 5,
-            "event_id": "3bf19ff9-6193-4d07-987b-a8a39d7fa6a0",
+            "event_id": "7f0fb3d3-ce21-455b-a520-85434e0ce904",
             "event_type": "EVIDENCE_CAPTURED",
-            "previous_hash": "6df8ef398be76dc81e76e2e0ea56039cdb02e1f612b2059c1630fd9b3baea77c",
+            "previous_hash": "943209b5a4da3241281f08616c1550c6f2d9cc1848f9b1af00c404b0377f415f",
             "event": {
-                "event_id": "3bf19ff9-6193-4d07-987b-a8a39d7fa6a0",
-                "workflow_id": "wf_19b0f5d6ae38",
-                "timestamp": "2026-12-05T09:58:18.032192+00:00",
+                "event_id": "7f0fb3d3-ce21-455b-a520-85434e0ce904",
+                "workflow_id": "wf_7e958f89cdcd",
+                "timestamp": "2026-12-10T09:26:09.478843+00:00",
                 "event_type": "EVIDENCE_CAPTURED",
                 "agent": "ProofMesh-Agent",
                 "model": null,
@@ -117,81 +122,36 @@
                 "metadata": {
                     "source": "Controlled ProofMesh Knowledge Base",
                     "status": "CAPTURED",
-                    "workflow_id": "wf_19b0f5d6ae38"
+                    "workflow_id": "wf_7e958f89cdcd",
+                    "user_id": 81
                 }
             },
-            "record_hash": "d7d5b7eb4552790529b6a0497b3c677e0d17af3e4f61319fdd93d9fd18600409"
+            "record_hash": "6e8fd06c35bb8112467c9e593d0631e5960b7d506f97c605643e630e0d959b70"
         },
         {
             "sequence": 6,
-            "event_id": "5e8c41e0-9e4c-4856-a7f7-44a79dd9f6f2",
-            "event_type": "LLM_CALL_END",
-            "previous_hash": "d7d5b7eb4552790529b6a0497b3c677e0d17af3e4f61319fdd93d9fd18600409",
+            "event_id": "4ff4adfb-ac75-449e-8256-6c88718fa3d9",
+            "event_type": "WORKFLOW_FAILED",
+            "previous_hash": "6e8fd06c35bb8112467c9e593d0631e5960b7d506f97c605643e630e0d959b70",
             "event": {
-                "event_id": "5e8c41e0-9e4c-4856-a7f7-44a79dd9f6f2",
-                "workflow_id": "wf_19b0f5d6ae38",
-                "timestamp": "2026-12-05T09:58:23.063623+00:00",
-                "event_type": "LLM_CALL_END",
-                "agent": "ProofMesh-Agent",
-                "model": "gemini-3.5-flash-lite",
-                "tool": null,
-                "input": "Verify provenance tracking and explain how SHA-256 hash chaining detects tampering.",
-                "output": "Provenance tracks information's origin and transformations, ensuring a verifiable history. SHA-256 hash chaining detects tampering through cryptographic linkage. Each data block contains a SHA-256 hash of the previous block, creating an immutable chain. Because a hash function is deterministic and collision-resistant, even a single-bit alteration in past data fundamentally changes its hash. This discrepancy breaks the cryptographic continuity, immediately exposing unauthorized modifications at any point in the recorded history.",
-                "metadata": {
-                    "model": "gemini-3.5-flash-lite",
-                    "status": "SUCCESS",
-                    "workflow_id": "wf_19b0f5d6ae38"
-                }
-            },
-            "record_hash": "92ef9005133da197d72ca94a245d1ec27270cca9341847080d3989eaa05f7c02"
-        },
-        {
-            "sequence": 7,
-            "event_id": "1616ecc6-cf4f-4ce8-8889-08a3db87f05d",
-            "event_type": "INTERMEDIATE_DECISION",
-            "previous_hash": "92ef9005133da197d72ca94a245d1ec27270cca9341847080d3989eaa05f7c02",
-            "event": {
-                "event_id": "1616ecc6-cf4f-4ce8-8889-08a3db87f05d",
-                "workflow_id": "wf_19b0f5d6ae38",
-                "timestamp": "2026-12-05T09:58:23.064987+00:00",
-                "event_type": "INTERMEDIATE_DECISION",
-                "agent": "ProofMesh-Agent",
-                "model": null,
-                "tool": "knowledge_lookup",
-                "input": {
-                    "evidence": "Provenance is the recorded history of the origin, processing, and transformation of information."
-                },
-                "output": "Evaluated evidence and model output against provenance rules.",
-                "metadata": {
-                    "stage": "Validation",
-                    "workflow_id": "wf_19b0f5d6ae38"
-                }
-            },
-            "record_hash": "0662e3ebee510f45b784570a18dfbc1867869ceee91f9dcbab6dafef9381535c"
-        },
-        {
-            "sequence": 8,
-            "event_id": "62c0dfb2-75d8-468d-8732-f37405e7d595",
-            "event_type": "DECISION",
-            "previous_hash": "0662e3ebee510f45b784570a18dfbc1867869ceee91f9dcbab6dafef9381535c",
-            "event": {
-                "event_id": "62c0dfb2-75d8-468d-8732-f37405e7d595",
-                "workflow_id": "wf_19b0f5d6ae38",
-                "timestamp": "2026-12-05T09:58:23.066733+00:00",
-                "event_type": "DECISION",
+                "event_id": "4ff4adfb-ac75-449e-8256-6c88718fa3d9",
+                "workflow_id": "wf_7e958f89cdcd",
+                "timestamp": "2026-12-10T09:26:16.209041+00:00",
+                "event_type": "WORKFLOW_FAILED",
                 "agent": "ProofMesh-Agent",
                 "model": null,
                 "tool": null,
-                "input": {
-                    "request": "Verify provenance tracking and explain how SHA-256 hash chaining detects tampering."
-                },
-                "output": "Final outcome verified and approved for workflow wf_19b0f5d6ae38.",
+                "input": "Explain how provenance tracking improves reliability and reduces hallucination in AI agents in 3 short points.",
+                "output": "503 UNAVAILABLE. {'error': {'code': 503, 'message': 'This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.', 'status': 'UNAVAILABLE'}}",
                 "metadata": {
-                    "status": "RECORDED",
-                    "workflow_id": "wf_19b0f5d6ae38"
+                    "status": "FAILED",
+                    "execution_mode": "gemini_live",
+                    "workflow_id": "wf_7e958f89cdcd",
+                    "user_id": 81,
+                    "dataset_id": null
                 }
             },
-            "record_hash": "8df3b31f6852edb1cc1290a2a4e632ef0a0c2ec524862bc78c7422e58f23a818"
+            "record_hash": "afc3511e6efb37bf5b5a4f58027b0303f3d569a80d97c0eb9030bb237df38dea"
         }
     ]
 }

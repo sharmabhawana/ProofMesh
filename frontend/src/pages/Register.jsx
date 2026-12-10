@@ -6,7 +6,6 @@ import {
   Eye,
   EyeOff,
   AlertCircle,
-  Check,
   CheckCircle2,
   ArrowLeft,
   ArrowRight,
@@ -19,10 +18,6 @@ import GoogleLinkForm from "../components/GoogleLinkForm";
 
 const PASSWORD_REQUIREMENTS = [
   { label: "At least 8 characters", test: (p) => p.length >= 8 },
-  { label: "One uppercase letter (A-Z)", test: (p) => /[A-Z]/.test(p) },
-  { label: "One lowercase letter (a-z)", test: (p) => /[a-z]/.test(p) },
-  { label: "One number (0-9)", test: (p) => /[0-9]/.test(p) },
-  { label: "One special character (!@#$%…)", test: (p) => /[!@#$%^&*()_\-+={}[\]|:;"'<>,.?/~`]/.test(p) },
 ];
 
 export default function Register({ onSwitchToLogin, onBackHome, onLoginSuccess }) {
@@ -302,7 +297,7 @@ export default function Register({ onSwitchToLogin, onBackHome, onLoginSuccess }
               <input
                 id="reg-fullname"
                 type="text"
-                placeholder="Jane Doe"
+                placeholder="Full name"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 required
@@ -330,7 +325,7 @@ export default function Register({ onSwitchToLogin, onBackHome, onLoginSuccess }
               <input
                 id="reg-username"
                 type="text"
-                placeholder="janedoe"
+                placeholder="username"
                 autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
@@ -414,27 +409,6 @@ export default function Register({ onSwitchToLogin, onBackHome, onLoginSuccess }
                 {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
               </button>
             </div>
-
-            <ul style={{ margin: "8px 0 0", padding: 0, listStyle: "none", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px 8px" }}>
-              {PASSWORD_REQUIREMENTS.map((rule) => {
-                const met = rule.test(password);
-                return (
-                  <li
-                    key={rule.label}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "5px",
-                      fontSize: "11px",
-                      color: met ? "#10b981" : "var(--muted)",
-                    }}
-                  >
-                    <Check size={11} strokeWidth={2.8} style={{ opacity: met ? 1 : 0.4, flexShrink: 0 }} />
-                    <span>{rule.label}</span>
-                  </li>
-                );
-              })}
-            </ul>
           </div>
 
           <div>

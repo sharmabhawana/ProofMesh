@@ -375,6 +375,31 @@ def get_workflow_graph(current_user: dict = Depends(get_current_user)):
                 for edge in raw_edges
             ]
             is_empty = len(formatted_nodes) == 0
+            # If Neo4j returned 0 nodes while PostgreSQL owns records (e.g. legacy pre-fix rows),
+            # fall back to scoped DB graph and honestly report neo4j_synced=False.
+            if used_neo4j and is_empty:
+                db_nodes, db_edges = load_graph(None, user_id=current_user["id"], is_admin=False)
+                if db_nodes:
+                    used_neo4j = False
+                    formatted_nodes = [
+                        {
+                            "id": nid,
+                            "type": (nd.get("labels") or ["Node"])[0],
+                            "properties": nd.get("properties", {}),
+                        }
+                        for nid, nd in db_nodes.items()
+                    ]
+                    formatted_rels = [
+                        {
+                            "source": edge["source"],
+                            "target": edge["target"],
+                            "type": edge["relationship"],
+                        }
+                        for edge in db_edges
+                    ]
+                    is_empty = False
+                    neo4j_error = neo4j_error or "Workspace records are stored locally in PostgreSQL and not yet synced to Neo4j."
+
             source_label = (
                 ("neo4j_live_empty" if is_empty else "neo4j_live")
                 if used_neo4j

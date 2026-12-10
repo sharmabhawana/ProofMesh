@@ -21,13 +21,13 @@
 ```mermaid
 flowchart TD
     subgraph Frontend["React 19 Dashboard (Vite)"]
-        UI_Overview["Overview & Executive KPIs"]
-        UI_Workflow["Run Workflow & Explorer"]
-        UI_Upload["Universal Upload Center"]
-        UI_Integrity["Integrity & Isolated Tamper Demo"]
-        UI_Trust["Explainable Trust Analytics"]
-        UI_Impact["BFS Impact Analysis"]
-        UI_Reports["Audit Report Downloads"]
+        UI_Overview["Dashboard (Overview & KPIs)"]
+        UI_Sources["Data Sources (Provenance Analyzer & Explorer)"]
+        UI_Workflow["AI Workflows (Runner, History & Agent Logs)"]
+        UI_Explorer["Provenance Explorer (Interactive Topology)"]
+        UI_Integrity["Integrity & Trust (SHA-256 Chain & T = 0.40S + 0.30P + 0.30I)"]
+        UI_Impact["Impact Analysis (BFS Downstream Tracing)"]
+        UI_Reports["Reports (JSON & PDF Manifest Exports)"]
     end
 
     subgraph API["FastAPI Backend (Python 3.13)"]
@@ -94,8 +94,8 @@ flowchart TD
 - Supports upload-to-upload fingerprint comparison (`IDENTICAL`, `MODIFIED`, `DIFFERENT_FILES`) and derived dataset lineage (`TRANSFORMED_FROM` / `COMBINED_FROM`).
 
 ### C. Neo4j Provenance Graph (`neo4j_loader.py`, `main.py`)
-- Persists `UserRequest`, `Workflow`, `Agent`, `Model`, `Dataset`, `DataSource`, `Tool`, `Evidence`, `ProvenanceEvent`, and `Decision` nodes via parameterized Cypher `MERGE` queries with uniqueness constraints.
-- When Neo4j Desktop is offline, `/api/workflow-graph` and `impact_analysis.py` dynamically construct the graph from recorded `provenance_logs.json` events (`source: "provenance_ledger_local"`) rather than serving hardcoded mock nodes.
+- Persists `UserRequest`, `Workflow`, `Agent`, `Model`, `Dataset`, `DataSource`, `Tool`, `Evidence`, `ProvenanceEvent`, and `Decision` nodes via parameterized Cypher `MERGE` queries with uniqueness constraints and strict `user_id` isolation.
+- Reports honest synchronization state: when Neo4j is offline or a user's workspace records exist only locally in PostgreSQL/SQLite, `/api/workflow-graph` sets `neo4j_synced=False` (`source="local_storage_offline"` or `"provenance_ledger_local"`) rather than misreporting local data as Neo4j-synced.
 
 ### D. SHA-256 Hash-Chain Verification & Isolated Tampering Demo (`provenance_integrity.py`)
 - Canonical JSON serialization + SHA-256 sequential linkage: `H(i) = SHA256(sequence || prev_hash || canonical_event)`.
@@ -165,28 +165,38 @@ Open **`http://localhost:5173`** in your browser. API documentation is served at
 ## 5. Automated Testing
 
 ```powershell
-# Universal & GitHub source traceability + tamper detection (21 tests)
-pytest tests/test_universal_source_traceability.py tests/test_dataset_origin_traceability.py tests/test_log_tampering.py -v
-
-# Gemini thinking config, health probes, DNS error ledger protection (15 tests)
-pytest tests/test_gemini_thinking_config.py tests/test_health_endpoint.py tests/test_network_error_ledger_protection.py -v
-
-# End-to-end API, PostgreSQL + Auth RBAC, datasets engine, and 8-demo verification
-pytest tests/test_final_provenance_framework.py -v
-pytest tests/test_full_integration.py -v
-python tests/test_complete_validation.py
-python tests/test_postgres_and_auth_suite.py
-python tests/test_datasets_engine.py
-python scripts/verify_phase13_demonstrations.py
+# Complete backend test suite (unit, security, isolation, integrity, trust, impact)
+.\.venv\Scripts\python.exe -m pytest tests/ -v
 
 # Frontend lint & production bundle check
 npm --prefix frontend run lint
 npm --prefix frontend run build
+
+# End-to-end responsive browser suite (Playwright, 6 viewports)
+.\.venv\Scripts\python.exe -u scripts\verify_responsive_ui.py
 ```
 
 ---
 
-## 6. Deployment Guide (Render + Vercel + Managed DBs)
+## 6. Academic Demonstration Procedure & Known Limitations
+
+1. Start the FastAPI backend (`uvicorn main:app --host 127.0.0.1 --port 8000`) and React frontend (`npm --prefix frontend run dev`).
+2. Register or sign in on `http://localhost:5173` (verifying an isolated empty workspace for new users).
+3. Open **Data Sources** to upload a CSV/JSON dataset and generate its SHA-256 fingerprint and metadata profile.
+4. Open **AI Workflows**, execute a workflow task with Gemini + LangChain, and inspect the 8 captured provenance events.
+5. Open **Provenance Explorer** to inspect the `Agent`, `Tool`, `DataSource`, `Evidence`, `Workflow`, and `Decision` topology and synchronization badge.
+6. Open **Integrity & Trust** to verify the SHA-256 hash chain, run the **Isolated Tampering Demo**, and review the `T = 0.40S + 0.30P + 0.30I` breakdown.
+7. Open **Impact Analysis** to run BFS dependency traversal from a compromised/unreliable source, then export verifiable JSON/PDF manifests in **Reports**.
+
+**Known Limitations:**
+- ProofMesh records observable LangChain/Gemini events and tool outputs; it does not expose private LLM chain-of-thought or verify factual truth outside cryptographic hash checks.
+- A SHA-256 match proves byte-for-byte equality against a reference snapshot, not independent cryptographic publisher identity.
+- Weighted Trust (`T = 0.40S + 0.30P + 0.30I`) is a deterministic provenance heuristic rather than a statistical probability of accuracy.
+- Live external checks (Google Gemini API, Neo4j AuraDB, PostgreSQL, Resend SMTP/API, live Google OAuth token verification) require active credentials and outbound network connectivity.
+
+---
+
+## 7. Deployment Guide (Render + Vercel + Managed DBs)
 
 1. **PostgreSQL (Render / Supabase):** Provision a managed PostgreSQL database and copy the connection URI into `DATABASE_URL`.
 2. **Neo4j AuraDB:** Create an AuraDB instance and configure `NEO4J_URI` (`neo4j+s://...`), `NEO4J_USER`, `NEO4J_PASSWORD`, and `NEO4J_DATABASE=neo4j`.
@@ -198,6 +208,6 @@ npm --prefix frontend run build
 
 ---
 
-## 7. License & Academic Submission
+## 8. License & Academic Submission
 
 Final Year B.Tech CSE Minor/Capstone Project (`COM-711`), MIET (Autonomous), Jammu.

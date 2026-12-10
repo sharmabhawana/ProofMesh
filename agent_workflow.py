@@ -100,6 +100,8 @@ def extract_text(response):
 # ---------------------------------------------------------
 
 def run_workflow(user_request: str):
+    if not isinstance(user_request, str) or not user_request.strip():
+        raise ValueError("User request must be a non-empty string.")
 
     print("\n========================================")
     print("ProofMesh - Week 2")
@@ -133,6 +135,8 @@ def run_workflow(user_request: str):
     llm = ChatGoogleGenerativeAI(
         model=model_name,
         google_api_key=api_key,
+        timeout=45,
+        max_retries=1,
         **thinking_kwargs,
     )
 
@@ -228,13 +232,26 @@ def run_workflow(user_request: str):
     print("Calling REAL external Gemini API")
     print("========================================")
 
-    response = llm.invoke(
-        [
-            HumanMessage(
-                content=user_request
-            )
-        ]
-    )
+    try:
+        response = llm.invoke(
+            [
+                HumanMessage(
+                    content=user_request
+                )
+            ]
+        )
+    except Exception as exc:
+        provenance_logger._record_event(
+            event_type="WORKFLOW_FAILED",
+            input_data=user_request,
+            output_data=str(exc),
+            metadata={
+                "model": model_name,
+                "provider": "Google Gemini",
+                "status": "FAILED",
+            },
+        )
+        raise
 
     # Extract clean Gemini response
     llm_output = extract_text(response)

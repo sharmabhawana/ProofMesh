@@ -29,10 +29,11 @@ class ProvenanceLogger(BaseCallbackHandler):
     - final decisions
     """
 
-    def __init__(self, workflow_id: str | None = None):
+    def __init__(self, workflow_id: str | None = None, user_id: int | None = None):
         super().__init__()
 
         self.workflow_id = workflow_id
+        self.user_id = user_id
         self.events = []
         self.active_tools = {}
 
@@ -51,6 +52,8 @@ class ProvenanceLogger(BaseCallbackHandler):
         metadata = dict(metadata) if metadata else {}
         if self.workflow_id and "workflow_id" not in metadata:
             metadata["workflow_id"] = self.workflow_id
+        if self.user_id is not None and "user_id" not in metadata:
+            metadata["user_id"] = self.user_id
 
         wf_id = metadata.get("workflow_id") or self.workflow_id
 
@@ -138,9 +141,9 @@ class ProvenanceLogger(BaseCallbackHandler):
         **kwargs,
     ):
 
-        tool_name = serialized.get(
+        tool_name = (serialized or {}).get(
             "name",
-            "UnknownTool"
+            "UnknownTool",
         )
 
         run_id = str(

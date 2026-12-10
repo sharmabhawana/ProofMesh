@@ -13,7 +13,6 @@ import {
   Activity,
   RefreshCw,
   Database,
-  BarChart3,
 } from "lucide-react";
 import dashboardService from "../services/dashboardService";
 
@@ -45,32 +44,16 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete, initial
   const [error, setError] = useState(null);
   const [showEventsDetail, setShowEventsDetail] = useState(false);
 
-  // Optional Generic Reproducible ML Experiment state (strictly separate from Gemini)
-  const [mlRuns, setMlRuns] = useState([]);
-  const [mlSchema, setMlSchema] = useState(null);
-  const [mlTargetCol, setMlTargetCol] = useState("");
-  const [mlTraining, setMlTraining] = useState(false);
-  const [mlError, setMlError] = useState(null);
-  const [latestMlRun, setLatestMlRun] = useState(null);
-  const [predResult, setPredResult] = useState(null);
-
   useEffect(() => {
     let active = true;
-    Promise.allSettled([dashboardService.getAnalyzedDatasets(), dashboardService.getMlRuns()]).then(
-      ([dsRes, mlRes]) => {
+    dashboardService.getAnalyzedDatasets().then(
+      (list) => {
         if (!active) return;
-        if (dsRes.status === "fulfilled") {
-          const list = dsRes.value || [];
-          setDatasets(list);
-          if (!initialDatasetId && list.length > 0) {
-            const preferred = list.find((d) => d.file_available !== false && !d.is_integrity_compromised) || list[0];
-            if (preferred) setSelectedDatasetId((prev) => prev || preferred.dataset_id);
-          }
-        }
-        if (mlRes.status === "fulfilled") {
-          const runs = mlRes.value || [];
-          setMlRuns(runs);
-          if (runs.length > 0) setLatestMlRun(runs[0]);
+        const items = list || [];
+        setDatasets(items);
+        if (!initialDatasetId && items.length > 0) {
+          const preferred = items.find((d) => d.file_available !== false && !d.is_integrity_compromised) || items[0];
+          if (preferred) setSelectedDatasetId((prev) => prev || preferred.dataset_id);
         }
       }
     );
@@ -78,26 +61,6 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete, initial
       active = false;
     };
   }, [initialDatasetId]);
-
-  useEffect(() => {
-    if (!selectedDatasetId) return;
-    let active = true;
-    dashboardService
-      .inspectMlDatasetSchema(selectedDatasetId)
-      .then((schema) => {
-        if (!active) return;
-        setMlSchema(schema);
-        setMlTargetCol(schema?.suggested_target || "");
-      })
-      .catch(() => {
-        if (!active) return;
-        setMlSchema(null);
-        setMlTargetCol("");
-      });
-    return () => {
-      active = false;
-    };
-  }, [selectedDatasetId]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -154,45 +117,6 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete, initial
     setResult(null);
     setError(null);
     setShowEventsDetail(false);
-  };
-
-  const handleTrainMlBaseline = async () => {
-    if (!selectedDatasetId) {
-      setMlError("Select a compatible verified CSV dataset above before training.");
-      return;
-    }
-    setMlTraining(true);
-    setMlError(null);
-    setPredResult(null);
-    try {
-      const run = await dashboardService.trainMlModel({
-        dataset_id: selectedDatasetId,
-        target_column: mlTargetCol || undefined,
-      });
-      setLatestMlRun(run);
-      const updated = await dashboardService.getMlRuns();
-      setMlRuns(updated);
-    } catch (err) {
-      setMlError(err?.response?.data?.detail || "ML training experiment failed.");
-    } finally {
-      setMlTraining(false);
-    }
-  };
-
-  const handleRunSamplePrediction = async () => {
-    if (!latestMlRun) return;
-    setMlError(null);
-    try {
-      const preview = latestMlRun.sample_predictions?.[0]?.input_preview || {};
-      const features = {};
-      (latestMlRun.features || []).forEach((col) => {
-        features[col] = preview[col] !== undefined ? Number(preview[col]) : 0.5;
-      });
-      const res = await dashboardService.predictMlModel(latestMlRun.run_id, features);
-      setPredResult(res);
-    } catch (err) {
-      setMlError(err?.response?.data?.detail || "Prediction inference failed.");
-    }
   };
 
   const selectedDataset = datasets.find((d) => d.dataset_id === selectedDatasetId) || null;
@@ -795,112 +719,6 @@ export default function CreateWorkflow({ onNavigate, onWorkflowComplete, initial
             </div>
           )}
         </div>
-      </div>
-
-      {/* Optional Reproducible ML Experiment Section (Explicitly Separate from Gemini) */}
-      <div className="panel" style={{ marginTop: "24px", padding: "22px" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "14px", marginBottom: "14px" }}>
-          <div>
-            <span className="badge" style={{ background: "rgba(168, 85, 247, 0.14)", color: "#a855f7", border: "none" }}>
-              Optional ML Provenance Experiment · Separate From Gemini Agent
-            </span>
-            <h3 style={{ margin: "6px 0 4px", display: "flex", alignItems: "center", gap: "8px" }}>
-              <BarChart3 size={18} style={{ color: "#a855f7" }} />
-              <span>Reproducible Tabular Random Forest Regressor</span>
-            </h3>
-            <p style={{ margin: 0, fontSize: "12.5px", color: "var(--muted)", maxWidth: 760 }}>
-              ProofMesh itself is a provenance &amp; trust framework, not an ML model that requires training. This optional experiment lets you train a Random Forest Regressor on any verified numeric CSV dataset (30+ rows, 2+ numeric columns) and bind its SHA-256 hash, excluded ID/non-numeric columns, and evaluation metrics (MAE, RMSE, R²) to Neo4j.
-            </p>
-          </div>
-          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
-            {selectedDatasetId && mlSchema?.compatible && mlSchema?.numeric_columns?.length > 0 && (
-              <select
-                value={mlTargetCol}
-                onChange={(e) => setMlTargetCol(e.target.value)}
-                aria-label="Target column for Random Forest"
-                style={{ padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--panel-soft)", color: "var(--text)", fontSize: "12.5px" }}
-              >
-                {mlSchema.numeric_columns.map((col) => (
-                  <option key={col} value={col}>
-                    Target: {col}
-                  </option>
-                ))}
-              </select>
-            )}
-            <button
-              type="button"
-              className="button button-primary"
-              disabled={mlTraining || !selectedDatasetId || (mlSchema && !mlSchema.compatible)}
-              onClick={handleTrainMlBaseline}
-            >
-              <Cpu size={15} />
-              <span>{mlTraining ? "Training Random Forest..." : "Train RandomForestRegressor"}</span>
-            </button>
-            {latestMlRun && (
-              <button type="button" className="button button-secondary" onClick={handleRunSamplePrediction}>
-                <Play size={14} />
-                <span>Run Sample Inference</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {selectedDatasetId && mlSchema && !mlSchema.compatible && (
-          <div
-            style={{
-              padding: "10px 14px",
-              borderRadius: "8px",
-              background: "rgba(245, 158, 11, 0.1)",
-              border: "1px solid rgba(245, 158, 11, 0.25)",
-              color: "#f59e0b",
-              fontSize: "12px",
-              marginBottom: "12px",
-            }}
-          >
-            <strong>Dataset not eligible for regression:</strong> {mlSchema.reason}
-          </div>
-        )}
-
-        {mlError && <div className="error-banner" style={{ marginBottom: "12px" }}>{mlError}</div>}
-
-        {latestMlRun ? (
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px", fontSize: "12px" }}>
-            <div style={{ padding: "12px", background: "var(--panel-soft)", borderRadius: "8px" }}>
-              <div style={{ color: "var(--muted)", fontSize: "11px" }}>Evaluation Metrics (Test Split {latestMlRun.test_rows} rows)</div>
-              <div style={{ fontWeight: 700, fontSize: "14px", marginTop: "4px" }}>
-                MAE: {latestMlRun.metrics?.mae} · RMSE: {latestMlRun.metrics?.rmse} · R²: {latestMlRun.metrics?.r2}
-              </div>
-              <div style={{ color: "var(--muted)", marginTop: "4px", fontSize: "11px" }}>
-                target={latestMlRun.target_column} · random_state={latestMlRun.hyperparameters?.random_state}
-              </div>
-            </div>
-            <div style={{ padding: "12px", background: "var(--panel-soft)", borderRadius: "8px" }}>
-              <div style={{ color: "var(--muted)", fontSize: "11px" }}>Training Dataset Provenance</div>
-              <div style={{ fontWeight: 650, marginTop: "4px" }}>
-                {latestMlRun.dataset_id} ({latestMlRun.model_version})
-              </div>
-              <div style={{ fontFamily: "monospace", fontSize: "10.5px", color: "var(--muted)", marginTop: "3px", wordBreak: "break-all" }}>
-                SHA-256: {latestMlRun.dataset_sha256}
-              </div>
-            </div>
-            <div style={{ padding: "12px", background: "var(--panel-soft)", borderRadius: "8px" }}>
-              <div style={{ color: "var(--muted)", fontSize: "11px" }}>Features &amp; Excluded Columns ({mlRuns.length} runs saved)</div>
-              <div style={{ marginTop: "4px" }}>
-                Features: <code>{(latestMlRun.features || []).slice(0, 6).join(", ")}</code>
-              </div>
-              {predResult && (
-                <div style={{ marginTop: "6px", color: "#10b981", fontWeight: 650 }}>
-                  Live Inference ({predResult.target_column || latestMlRun.target_column}):{" "}
-                  {predResult.predicted_value ?? predResult.predicted_cnt} ({predResult.prediction_id})
-                </div>
-              )}
-            </div>
-          </div>
-        ) : (
-          <p style={{ margin: 0, fontSize: "12px", color: "var(--muted)" }}>
-            Upload and select a verified tabular CSV dataset in the form above, pick your target numeric column, and click &quot;Train RandomForestRegressor&quot; to record a reproducible ML provenance run.
-          </p>
-        )}
       </div>
     </div>
   );
