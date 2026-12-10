@@ -23,8 +23,11 @@ export default function GoogleLinkForm({
     setSubmitting(true);
     if (onError) onError(null);
     try {
+      const tokenPayload = linkPrompt.access_token
+        ? { access_token: linkPrompt.access_token }
+        : { credential: linkPrompt.credential };
       const data = await googleLogin(
-        linkPrompt.credential,
+        tokenPayload,
         "unified",
         rememberMe,
         linkPassword

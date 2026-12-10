@@ -89,6 +89,8 @@ class User(Base):
     full_name = Column(String(100), nullable=True)
     google_sub = Column(String(128), nullable=True, unique=True, index=True)
     auth_provider = Column(String(32), nullable=False, default="email", server_default="email")
+    has_password = Column(Boolean, nullable=False, default=True, server_default="1")
+    tokens_invalid_before = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(
         DateTime(timezone=True),
         nullable=False,
@@ -110,8 +112,24 @@ class User(Base):
         Index("ix_users_email_lower", "email"),
     )
 
+    def _effective_auth_state(self) -> tuple[bool, bool, str]:
+        """Compute authoritative (has_password, google_linked, auth_provider) state."""
+        is_oauth_placeholder = str(self.password_hash or "").startswith("oauth:")
+        raw_has_pw = getattr(self, "has_password", None)
+        has_pw = (not is_oauth_placeholder) and (True if raw_has_pw is None else bool(raw_has_pw))
+        has_google = bool(getattr(self, "google_sub", None))
+        raw_provider = (getattr(self, "auth_provider", None) or "").strip().lower()
+        if has_google and has_pw:
+            provider = "google_and_email"
+        elif has_google or raw_provider == "google" or is_oauth_placeholder:
+            provider = "google"
+        else:
+            provider = "email"
+        return has_pw, has_google, provider
+
     def to_dict(self):
         """Serialize User instance to a safe dictionary without password hashes."""
+        has_pw, has_google, provider = self._effective_auth_state()
         return {
             "id": self.id,
             "username": self.username,
@@ -119,8 +137,9 @@ class User(Base):
             "role": self.role,
             "is_active": 1 if self.is_active else 0,
             "full_name": self.full_name or self.username,
-            "auth_provider": getattr(self, "auth_provider", None) or "email",
-            "google_linked": bool(getattr(self, "google_sub", None)),
+            "auth_provider": provider,
+            "has_password": has_pw,
+            "google_linked": has_google,
             "created_at": str(self.created_at) if self.created_at else "",
         }
 
@@ -130,6 +149,8 @@ class User(Base):
             return self.password_hash
         if key == "google_sub":
             return self.google_sub
+        if key == "tokens_invalid_before":
+            return getattr(self, "tokens_invalid_before", None)
         d = self.to_dict()
         if key in d:
             return d[key]

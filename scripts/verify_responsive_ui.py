@@ -240,21 +240,22 @@ def main():
                     if not ok:
                         report["overflow_failures"].append(f"Public #{pub_hash} overflow at {w}x{h}: {metrics}")
 
-            # 4. Login & Register Two-Choice Layout & Shield Logo Home Link & No Return Links
+            # 4. Login & Register Two-Choice Layout & Shield Logo Home Link & Non-Personalized Google Button
             page.set_viewport_size({"width": 1366, "height": 768})
             page.goto("http://127.0.0.1:4173/#/login", wait_until="networkidle")
             page.wait_for_selector("button:has-text('Continue with Email')", timeout=5000)
             page.wait_for_timeout(200)
             login_text = page.locator(".auth-card").inner_text()
-            has_google_choice = (
-                "Continue with Google" in login_text
-                or page.locator("iframe[title*='Google']").count() > 0
-            )
             report["auth_checks"]["login_two_choices_visible"] = (
                 "Welcome back to ProofMesh" in login_text
-                and has_google_choice
+                and "Continue with Google" in login_text
                 and "OR" in login_text
                 and "Continue with Email" in login_text
+            )
+            report["auth_checks"]["google_button_not_personalized"] = (
+                "Continue as " not in login_text
+                and "@gmail.com" not in login_text
+                and page.locator("iframe[title*='Google']").count() == 0
             )
             report["auth_checks"]["login_no_outdated_return_links"] = (
                 "Return to Home" not in login_text
@@ -268,18 +269,15 @@ def main():
             page.wait_for_selector("h1", timeout=5000)
             report["auth_checks"]["logo_navigates_home"] = True
 
-            # 5. Registration UI flow: Google/Email choices -> Sign up with Email -> validation + real create account
+            # 5. Registration UI flow: Google/Email choices -> Sign up with Email -> validation + auto sign-in to empty workspace
             page.goto("http://127.0.0.1:4173/#/register", wait_until="networkidle")
             page.wait_for_selector("button:has-text('Sign up with Email')", timeout=5000)
             page.wait_for_timeout(200)
             reg_text = page.locator(".auth-card").inner_text()
-            has_reg_google = (
-                "Continue with Google" in reg_text
-                or page.locator("iframe[title*='Google']").count() > 0
-            )
             report["auth_checks"]["register_two_choices_visible"] = (
                 "Create your ProofMesh account" in reg_text
-                and has_reg_google
+                and "Continue with Google" in reg_text
+                and "Continue as " not in reg_text
                 and "Sign up with Email" in reg_text
             )
             page.click("button:has-text('Sign up with Email')")
@@ -300,14 +298,31 @@ def main():
             page.wait_for_selector("text=Passwords do not match", timeout=5000)
             report["auth_checks"]["register_mismatch_rejected"] = True
 
-            # Fix confirm password and register cleanly
+            # Fix confirm password and register cleanly -> auto signs into empty workspace
             page.fill("#reg-confirm", std_pass)
             page.click("button[type='submit']")
-            page.wait_for_selector("text=Account created successfully", timeout=10000)
-            report["auth_checks"]["register_email_ui_ok"] = True
+            page.wait_for_selector(".sidebar", timeout=15000)
+            report["auth_checks"]["register_email_auto_login_ok"] = True
+
+            # New registered user must see clean isolated empty states (Overview + Provenance Explorer) + Settings Security
+            page.evaluate("() => { window.location.hash = '#/overview'; }")
+            page.wait_for_selector("text=Upload your first dataset to get started", timeout=10000)
+            report["functional_checks"]["new_user_empty_overview"] = True
+
+            page.evaluate("() => { window.location.hash = '#/settings'; }")
+            page.wait_for_selector("text=Account Security & Connected Providers", timeout=10000)
+            settings_text = page.locator("main").inner_text()
+            report["functional_checks"]["settings_security_section_visible"] = (
+                "Email & Password" in settings_text
+                and "Sign Out All Sessions" in settings_text
+            )
+
+            # Log out after auto-login registration check
+            page.locator("button[title='Log out']").click()
+            page.wait_for_selector(".auth-card", timeout=10000)
 
             # 6. Login with Remember Me UNCHECKED (sessionStorage) + refresh persistence
-            page.click("button:has-text('Continue to Sign In')")
+            page.goto("http://127.0.0.1:4173/#/login", wait_until="networkidle")
             page.wait_for_selector("button:has-text('Continue with Email')", timeout=5000)
             page.click("button:has-text('Continue with Email')")
             page.wait_for_selector("#login-identifier", timeout=5000)

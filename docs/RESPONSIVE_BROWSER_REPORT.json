@@ -377,11 +377,12 @@
     "mobile_drawer_320": true,
     "mobile_drawer_375": true,
     "login_two_choices_visible": true,
+    "google_button_not_personalized": true,
     "login_no_outdated_return_links": true,
     "logo_navigates_home": true,
     "register_two_choices_visible": true,
     "register_mismatch_rejected": true,
-    "register_email_ui_ok": true,
+    "register_email_auto_login_ok": true,
     "remember_unchecked_uses_session_only": true,
     "refresh_preserves_session": true,
     "normal_user_no_admin_sidebar": true,
@@ -393,6 +394,7 @@
   "functional_checks": {
     "theme_toggle_works": true,
     "new_user_empty_overview": true,
+    "settings_security_section_visible": true,
     "new_user_empty_graph": true,
     "analyzer_tabs_redesigned": true,
     "analyzer_csv_upload_ok": true,
@@ -403,5 +405,5 @@
     "workflow_history_loaded": true,
     "admin_console_loaded": true
   },
-  "browser": "msedge 158.0.4370.61"
+  "browser": "chrome 158.0.8127.109"
 }

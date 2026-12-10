@@ -55,6 +55,7 @@ def initialize_database() -> None:
                     )
         if inspector.has_table("users"):
             user_cols = {c["name"] for c in inspector.get_columns("users")}
+            is_pg = engine.dialect.name == "postgresql"
             if "google_sub" not in user_cols:
                 with engine.begin() as conn:
                     conn.execute(
@@ -65,6 +66,34 @@ def initialize_database() -> None:
                     conn.execute(
                         text("ALTER TABLE users ADD COLUMN auth_provider VARCHAR(32) DEFAULT 'email'")
                     )
+            if "has_password" not in user_cols:
+                with engine.begin() as conn:
+                    default_expr = "TRUE" if is_pg else "1"
+                    conn.execute(
+                        text(f"ALTER TABLE users ADD COLUMN has_password BOOLEAN NOT NULL DEFAULT {default_expr}")
+                    )
+            if "tokens_invalid_before" not in user_cols:
+                with engine.begin() as conn:
+                    ts_type = "TIMESTAMP WITH TIME ZONE" if is_pg else "TIMESTAMP"
+                    conn.execute(
+                        text(f"ALTER TABLE users ADD COLUMN tokens_invalid_before {ts_type}")
+                    )
+            try:
+                with engine.begin() as conn:
+                    false_val = "FALSE" if is_pg else "0"
+                    true_val = "TRUE" if is_pg else "1"
+                    conn.execute(
+                        text(f"UPDATE users SET has_password = {false_val}, auth_provider = 'google' WHERE password_hash LIKE 'oauth:%'")
+                    )
+                    conn.execute(
+                        text(
+                            f"UPDATE users SET auth_provider = 'google_and_email' "
+                            f"WHERE google_sub IS NOT NULL AND has_password = {true_val} "
+                            f"AND (auth_provider IS NULL OR auth_provider IN ('email', 'email+google'))"
+                        )
+                    )
+            except Exception:
+                pass
             try:
                 with engine.begin() as conn:
                     conn.execute(
@@ -143,15 +172,67 @@ def link_google_account(
     if not clean_sub:
         return False
     with get_db_session() as session:
+        conflict = (
+            session.query(User)
+            .filter(User.google_sub == clean_sub, User.id != user_id)
+            .first()
+        )
+        if conflict:
+            return False
         user = session.query(User).filter(User.id == user_id).first()
         if not user:
             return False
         user.google_sub = clean_sub
-        if not user.auth_provider or user.auth_provider == "email":
-            user.auth_provider = "email+google"
+        has_pw = bool(getattr(user, "has_password", True)) and not str(user.password_hash or "").startswith("oauth:")
+        user.has_password = has_pw
+        user.auth_provider = "google_and_email" if has_pw else "google"
         if full_name and not user.full_name:
             user.full_name = full_name.strip()[:100]
         return True
+
+
+def set_user_password(user_id: int, new_password_hash: str) -> bool:
+    """Set or update a user's password hash and synchronize auth_provider state."""
+    if not new_password_hash or str(new_password_hash).startswith("oauth:"):
+        return False
+    with get_db_session() as session:
+        user = session.query(User).filter(User.id == user_id).first()
+        if not user:
+            return False
+        user.password_hash = new_password_hash
+        user.has_password = True
+        user.auth_provider = "google_and_email" if user.google_sub else "email"
+        return True
+
+
+def unlink_google_account(user_id: int) -> tuple[bool, str]:
+    """
+    Safely unlink Google OAuth from a user account.
+    Refuses to remove Google when the user does not have a working password login method.
+    """
+    with get_db_session() as session:
+        user = session.query(User).filter(User.id == user_id).first()
+        if not user:
+            return False, "User account not found."
+        if not user.google_sub:
+            return False, "No Google account is currently linked."
+        has_pw = bool(getattr(user, "has_password", True)) and not str(user.password_hash or "").startswith("oauth:")
+        if not has_pw:
+            return False, "Cannot unlink Google because it is your only sign-in method. Set a ProofMesh password first."
+        user.google_sub = None
+        user.auth_provider = "email"
+        return True, "Google account unlinked."
+
+
+def revoke_all_user_sessions(user_id: int) -> Optional[datetime]:
+    """Invalidate all previously issued JWT sessions for a user via tokens_invalid_before."""
+    now = datetime.now(timezone.utc)
+    with get_db_session() as session:
+        user = session.query(User).filter(User.id == user_id).first()
+        if not user:
+            return None
+        user.tokens_invalid_before = now
+        return now
 
 
 def find_user_by_username_or_email(identifier: str) -> Optional[User]:
@@ -190,6 +271,7 @@ def create_user(
     full_name: Optional[str] = None,
     google_sub: Optional[str] = None,
     auth_provider: str = "email",
+    has_password: Optional[bool] = None,
 ) -> int:
     """
     Create a new user in the database.
@@ -199,6 +281,14 @@ def create_user(
     clean_username = username.strip()
     clean_email = email.strip().lower()
     clean_name = full_name.strip() if full_name else clean_username
+    effective_has_password = (
+        (not str(password_hash or "").startswith("oauth:"))
+        if has_password is None
+        else bool(has_password)
+    )
+    normalized_provider = (auth_provider or "email").strip().lower()
+    if normalized_provider == "email+google":
+        normalized_provider = "google_and_email"
 
     # Guard against duplicate username or email prior to insertion
     if find_user_by_username(clean_username):
@@ -216,7 +306,8 @@ def create_user(
             is_active=True,
             full_name=clean_name,
             google_sub=(google_sub.strip() if google_sub else None),
-            auth_provider=auth_provider or "email",
+            auth_provider=normalized_provider,
+            has_password=effective_has_password,
         )
         session.add(new_user)
         session.flush()
@@ -394,8 +485,11 @@ def consume_password_reset_token(
         if expected_role and user.role != expected_role:
             return False
 
-        # Update password hash and mark token as consumed
+        # Update password hash, provider flags, invalidate prior tokens, and consume reset token
         user.password_hash = new_password_hash
+        user.has_password = True
+        user.auth_provider = "google_and_email" if user.google_sub else "email"
+        user.tokens_invalid_before = now
         token_record.used_at = now
         return True
 

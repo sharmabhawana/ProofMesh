@@ -184,10 +184,11 @@ def create_access_token(user_id, role: str = None, expires_minutes: int | None =
     """Create a signed JWT access token for the given user ID with unique JTI and role claim."""
     now = datetime.now(timezone.utc)
     ttl = expires_minutes if isinstance(expires_minutes, int) and expires_minutes > 0 else ACCESS_TOKEN_EXPIRE_MINUTES
+    now_ts = now.timestamp()
     payload = {
         "sub": str(user_id),
         "jti": secrets.token_hex(16),
-        "iat": now,
+        "iat": now_ts,
         "exp": now + timedelta(minutes=ttl),
     }
     if role:
@@ -283,6 +284,22 @@ def get_current_user(token: str = Depends(oauth2_scheme)):
             status_code=403,
             detail="Your account has been disabled. Contact an administrator.",
         )
+
+    invalid_before = getattr(user, "tokens_invalid_before", None)
+    if invalid_before is not None:
+        if invalid_before.tzinfo is None:
+            invalid_before = invalid_before.replace(tzinfo=timezone.utc)
+        iat_raw = payload.get("iat")
+        try:
+            iat_val = float(iat_raw)
+        except (TypeError, ValueError):
+            iat_val = 0.0
+        if iat_val < invalid_before.timestamp():
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has been signed out. Please sign in again.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
 
     return dict(user)
 

@@ -148,12 +148,17 @@ export const authService = {
     return response.data;
   },
 
-  async googleLogin(credential, portal = "unified", rememberMe = true, linkPassword = null) {
+  async googleLogin(tokenOrPayload, portal = "unified", rememberMe = true, linkPassword = null) {
     const payload = {
-      credential,
       portal,
       remember_me: rememberMe,
     };
+    if (typeof tokenOrPayload === "string") {
+      payload.credential = tokenOrPayload;
+    } else if (tokenOrPayload && typeof tokenOrPayload === "object") {
+      if (tokenOrPayload.credential) payload.credential = tokenOrPayload.credential;
+      if (tokenOrPayload.access_token) payload.access_token = tokenOrPayload.access_token;
+    }
     if (linkPassword) {
       payload.link_password = linkPassword;
     }
@@ -163,6 +168,73 @@ export const authService = {
       this._persistSession(access_token, user, rememberMe);
     }
     return response.data;
+  },
+
+  async linkGoogle(tokenOrPayload) {
+    const payload = {};
+    if (typeof tokenOrPayload === "string") {
+      payload.credential = tokenOrPayload;
+    } else if (tokenOrPayload && typeof tokenOrPayload === "object") {
+      if (tokenOrPayload.credential) payload.credential = tokenOrPayload.credential;
+      if (tokenOrPayload.access_token) payload.access_token = tokenOrPayload.access_token;
+    }
+    const response = await api.post("/api/auth/me/link-google", payload);
+    if (response.data?.user) {
+      const target = localStorage.getItem("proofmesh_token") ? localStorage : sessionStorage;
+      target.setItem("proofmesh_user", JSON.stringify(response.data.user));
+    }
+    return response.data;
+  },
+
+  async unlinkGoogle() {
+    const response = await api.post("/api/auth/me/unlink-google");
+    if (response.data?.user) {
+      const target = localStorage.getItem("proofmesh_token") ? localStorage : sessionStorage;
+      target.setItem("proofmesh_user", JSON.stringify(response.data.user));
+    }
+    return response.data;
+  },
+
+  async setPassword(newPassword, confirmPassword) {
+    const response = await api.post("/api/auth/me/set-password", {
+      new_password: newPassword,
+      confirm_password: confirmPassword,
+    });
+    if (response.data?.user) {
+      const target = localStorage.getItem("proofmesh_token") ? localStorage : sessionStorage;
+      target.setItem("proofmesh_user", JSON.stringify(response.data.user));
+    }
+    return response.data;
+  },
+
+  async changePassword(currentPassword, newPassword, confirmPassword) {
+    const response = await api.post("/api/auth/me/change-password", {
+      current_password: currentPassword,
+      new_password: newPassword,
+      confirm_password: confirmPassword,
+    });
+    if (response.data?.access_token) {
+      const rememberMe = Boolean(localStorage.getItem("proofmesh_token"));
+      this._persistSession(response.data.access_token, response.data.user, rememberMe);
+    } else if (response.data?.user) {
+      const target = localStorage.getItem("proofmesh_token") ? localStorage : sessionStorage;
+      target.setItem("proofmesh_user", JSON.stringify(response.data.user));
+    }
+    return response.data;
+  },
+
+  async logoutAll() {
+    try {
+      if (this.getToken()) {
+        await api.post("/api/auth/logout-all");
+      }
+    } finally {
+      localStorage.removeItem("proofmesh_token");
+      localStorage.removeItem("proofmesh_user");
+      sessionStorage.removeItem("proofmesh_token");
+      sessionStorage.removeItem("proofmesh_user");
+      window.dispatchEvent(new CustomEvent("proofmesh-auth-change"));
+    }
   },
 
   /**

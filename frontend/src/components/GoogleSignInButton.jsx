@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import authService from "../services/authService";
 import { useAuth } from "../context/useAuth";
-import { useTheme } from "../context/useTheme";
 
 function GoogleLogoSvg({ muted = false }) {
   return (
@@ -35,17 +34,32 @@ function GoogleLogoSvg({ muted = false }) {
 export default function GoogleSignInButton({
   portal = "unified",
   rememberMe = true,
+  mode = "auth", // "auth" | "link"
+  label = "Continue with Google",
   onSuccess,
   onError,
   onLinkingRequired,
 }) {
-  const { googleLogin } = useAuth();
-  const { theme } = useTheme();
-  const containerRef = useRef(null);
-  const btnRef = useRef(null);
+  const { googleLogin, linkGoogle } = useAuth();
+  const tokenClientRef = useRef(null);
+  const handlersRef = useRef(null);
+  useEffect(() => {
+    handlersRef.current = {
+      portal,
+      rememberMe,
+      mode,
+      googleLogin,
+      linkGoogle,
+      onSuccess,
+      onError,
+      onLinkingRequired,
+    };
+  }, [portal, rememberMe, mode, googleLogin, linkGoogle, onSuccess, onError, onLinkingRequired]);
+
   const [clientId, setClientId] = useState("");
   const [configChecked, setConfigChecked] = useState(false);
   const [gsiReady, setGsiReady] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -54,7 +68,6 @@ export default function GoogleSignInButton({
       .then((cfg) => {
         if (!active) return;
         const envClientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID || "").trim();
-        // Require backend verification readiness before activating Google OAuth button
         if (cfg?.google_enabled && (cfg?.google_client_id || envClientId)) {
           setClientId(cfg.google_client_id || envClientId);
         } else {
@@ -76,37 +89,68 @@ export default function GoogleSignInButton({
     if (!clientId) return;
     let cancelled = false;
 
-    const initGoogleButton = () => {
-      if (cancelled || !window.google?.accounts?.id || !btnRef.current) return;
+    const initGoogleTokenClient = () => {
+      if (cancelled) return;
+      // Disable One Tap auto-selection and personalized Chrome profile buttons
       try {
-        window.google.accounts.id.initialize({
+        window.google?.accounts?.id?.disableAutoSelect?.();
+      } catch {
+        // Non-fatal
+      }
+      if (!window.google?.accounts?.oauth2?.initTokenClient) return;
+
+      try {
+        tokenClientRef.current = window.google.accounts.oauth2.initTokenClient({
           client_id: clientId,
-          callback: async (response) => {
-            if (!response?.credential) {
-              if (onError) onError("Google sign-in was cancelled.");
+          scope: "openid email profile",
+          prompt: "select_account",
+          callback: async (tokenResponse) => {
+            const ctx = handlersRef.current;
+            if (!tokenResponse || tokenResponse.error) {
+              setSubmitting(false);
+              const cancelledErr = tokenResponse?.error === "access_denied" || tokenResponse?.error === "popup_closed_by_user";
+              if (ctx.onError) {
+                ctx.onError(
+                  cancelledErr
+                    ? "Google sign-in was cancelled."
+                    : tokenResponse?.error_description || "Google authentication failed. Please try again."
+                );
+              }
               return;
             }
+
+            if (!tokenResponse.access_token) {
+              setSubmitting(false);
+              if (ctx.onError) ctx.onError("Google did not return a valid session token.");
+              return;
+            }
+
             try {
-              const data = await googleLogin(response.credential, portal, rememberMe);
-              if (onSuccess) onSuccess(data);
+              const payload = { access_token: tokenResponse.access_token };
+              const data =
+                ctx.mode === "link"
+                  ? await ctx.linkGoogle(payload)
+                  : await ctx.googleLogin(payload, ctx.portal, ctx.rememberMe);
+              if (ctx.onSuccess) ctx.onSuccess(data);
             } catch (err) {
               const detail = err?.response?.data?.detail;
               if (
+                ctx.mode !== "link" &&
                 err?.response?.status === 409 &&
                 detail &&
                 typeof detail === "object" &&
                 (detail.linking_required || detail.code === "linking_required")
               ) {
-                if (onLinkingRequired) {
-                  onLinkingRequired({
-                    credential: response.credential,
+                if (ctx.onLinkingRequired) {
+                  ctx.onLinkingRequired({
+                    access_token: tokenResponse.access_token,
                     email: detail.email,
                     message: detail.message,
                   });
-                } else if (onError) {
-                  onError(
+                } else if (ctx.onError) {
+                  ctx.onError(
                     detail.message ||
-                      "An account with this email already exists. Please sign in with your password to link Google Sign-In."
+                      "An account with this email already exists. Enter your existing ProofMesh password to confirm linking Google Sign-In."
                   );
                 }
                 return;
@@ -114,42 +158,35 @@ export default function GoogleSignInButton({
               const msg =
                 (typeof detail === "string" ? detail : detail?.message) ||
                 "Google authentication could not be verified. Please try again.";
-              if (onError) onError(msg);
+              if (ctx.onError) ctx.onError(msg);
+            } finally {
+              setSubmitting(false);
             }
           },
-        });
-        btnRef.current.innerHTML = "";
-        const slotWidth = Math.min(
-          372,
-          Math.max(240, (containerRef.current?.offsetWidth || 350) - 2)
-        );
-        window.google.accounts.id.renderButton(btnRef.current, {
-          theme: theme === "dark" ? "filled_black" : "outline",
-          size: "large",
-          shape: "rectangular",
-          text: "continue_with",
-          width: slotWidth,
-          logo_alignment: "center",
+          error_callback: () => {
+            setSubmitting(false);
+            if (handlersRef.current.onError) {
+              handlersRef.current.onError("Google sign-in popup was closed or blocked by the browser.");
+            }
+          },
         });
         setGsiReady(true);
       } catch {
         setGsiReady(false);
-        if (onError) {
-          onError("Google authentication failed to initialize in this browser.");
+        if (handlersRef.current.onError) {
+          handlersRef.current.onError("Google authentication failed to initialize in this browser.");
         }
       }
     };
 
-    if (window.google?.accounts?.id) {
-      initGoogleButton();
+    if (window.google?.accounts?.oauth2) {
+      initGoogleTokenClient();
       return () => {
         cancelled = true;
       };
     }
 
-    const existing = document.querySelector(
-      'script[src="https://accounts.google.com/gsi/client"]'
-    );
+    const existing = document.querySelector('script[src="https://accounts.google.com/gsi/client"]');
     const script = existing || document.createElement("script");
     if (!existing) {
       script.src = "https://accounts.google.com/gsi/client";
@@ -160,14 +197,33 @@ export default function GoogleSignInButton({
     const handleLoadError = () => {
       if (!cancelled) setGsiReady(false);
     };
-    script.addEventListener("load", initGoogleButton);
+    script.addEventListener("load", initGoogleTokenClient);
     script.addEventListener("error", handleLoadError);
     return () => {
       cancelled = true;
-      script.removeEventListener("load", initGoogleButton);
+      script.removeEventListener("load", initGoogleTokenClient);
       script.removeEventListener("error", handleLoadError);
     };
-  }, [clientId, portal, rememberMe, theme, googleLogin, onSuccess, onError, onLinkingRequired]);
+  }, [clientId]);
+
+  const handleGoogleClick = () => {
+    if (onError) onError(null);
+    if (!tokenClientRef.current) {
+      if (onError) {
+        onError("Google Sign-In is still initializing or blocked by browser privacy settings. Please wait a moment and try again.");
+      }
+      return;
+    }
+    setSubmitting(true);
+    try {
+      tokenClientRef.current.requestAccessToken({ prompt: "select_account" });
+    } catch {
+      setSubmitting(false);
+      if (onError) {
+        onError("Unable to open the Google account selector. Please check popup permissions and try again.");
+      }
+    }
+  };
 
   if (!configChecked) {
     return (
@@ -193,7 +249,7 @@ export default function GoogleSignInButton({
         }}
       >
         <GoogleLogoSvg muted />
-        <span>Continue with Google</span>
+        <span>{label}</span>
       </button>
     );
   }
@@ -223,7 +279,7 @@ export default function GoogleSignInButton({
           }}
         >
           <GoogleLogoSvg muted />
-          <span>Continue with Google</span>
+          <span>{label}</span>
         </button>
         <p
           style={{
@@ -240,29 +296,32 @@ export default function GoogleSignInButton({
   }
 
   return (
-    <div
-      ref={containerRef}
+    <button
+      type="button"
+      onClick={handleGoogleClick}
+      disabled={submitting}
+      aria-busy={submitting}
+      data-gsi-ready={gsiReady ? "true" : "false"}
       style={{
         width: "100%",
+        height: "44px",
+        borderRadius: "9px",
+        border: "1px solid var(--border)",
+        background: "var(--panel-soft)",
+        color: "var(--text)",
         display: "flex",
-        flexDirection: "column",
         alignItems: "center",
+        justifyContent: "center",
+        gap: "10px",
+        fontSize: "13.5px",
+        fontWeight: 600,
+        cursor: submitting ? "wait" : "pointer",
+        opacity: submitting ? 0.78 : 1,
+        transition: "border-color 0.15s ease, background-color 0.15s ease",
       }}
     >
-      <div
-        ref={btnRef}
-        style={{
-          width: "100%",
-          minHeight: "44px",
-          display: "flex",
-          justifyContent: "center",
-        }}
-      />
-      {!gsiReady && (
-        <span style={{ fontSize: "11.5px", color: "var(--muted)", marginTop: "6px" }}>
-          Loading Google authentication...
-        </span>
-      )}
-    </div>
+      <GoogleLogoSvg muted={submitting} />
+      <span>{submitting ? "Connecting with Google..." : label}</span>
+    </button>
   );
 }

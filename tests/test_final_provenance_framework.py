@@ -1279,3 +1279,195 @@ def test_admin_security_fail_closed_and_storage_persistence(tmp_path, monkeypatc
     del_res = local_client.delete(f"/api/analyzer/datasets/{ds_id}", headers=esc_hdrs)
     assert del_res.status_code == 200
     assert not stored_ds_path.exists()
+
+
+def test_legacy_google_only_login_and_account_security(monkeypatch):
+    from google.oauth2 import id_token as google_id_token
+    from auth.auth_database import create_user, find_user_by_email
+    from auth.email_service import get_last_dispatched_reset
+
+    initialize_database()
+    local_client = TestClient(main.app)
+    ts = int(time.time() * 1000)
+    monkeypatch.setenv("GOOGLE_OAUTH_CLIENT_ID", "proofmesh-test-client.apps.googleusercontent.com")
+
+    # Simulate legacy pre-migration Google-only user row (oauth placeholder, google_sub=None, provider='email')
+    legacy_email = f"legacy_g_{ts}@gmail.com"
+    legacy_uid = create_user(
+        username=f"legacy_g_{ts}",
+        email=legacy_email,
+        password_hash="oauth:google:legacydeadbeef1234567890",
+        role="user",
+        full_name="Legacy Google User",
+        google_sub=None,
+        auth_provider="email",
+    )
+    initialize_database()
+    migrated = find_user_by_email(legacy_email)
+    assert migrated is not None
+    assert migrated["has_password"] is False
+    assert migrated["auth_provider"] == "google"
+
+    sub_legacy = f"google-sub-legacy-{ts}"
+    monkeypatch.setattr(
+        google_id_token,
+        "verify_oauth2_token",
+        lambda credential, req, aud: {
+            "iss": "https://accounts.google.com",
+            "aud": "proofmesh-test-client.apps.googleusercontent.com",
+            "email_verified": True,
+            "email": legacy_email,
+            "sub": sub_legacy,
+            "name": "Legacy Google User",
+        },
+    )
+
+    # Defect 1 regression check: Google-only user signs in directly WITHOUT 409 password prompt
+    r_login = local_client.post(
+        "/api/auth/google",
+        json={"credential": "g" * 32, "portal": "unified", "remember_me": True},
+    )
+    assert r_login.status_code == 200, r_login.text
+    d_login = r_login.json()
+    assert d_login["user"]["id"] == legacy_uid
+    assert d_login["user"]["has_password"] is False
+    assert d_login["user"]["google_linked"] is True
+    assert d_login["user"]["auth_provider"] == "google"
+    token1 = d_login["access_token"]
+    hdrs1 = {"Authorization": f"Bearer {token1}"}
+
+    # Email password login must fail generically (no user enumeration)
+    r_pw_fail = local_client.post(
+        "/api/auth/login",
+        data={"username": legacy_email, "password": "AnyPassword!123"},
+    )
+    assert r_pw_fail.status_code == 401
+    assert "Incorrect username/email or password" in r_pw_fail.json()["detail"]
+
+    # Forgot password for Google-only account returns generic 200 & dispatches Google notice email
+    r_fp = local_client.post("/api/auth/forgot-password", json={"email": legacy_email})
+    assert r_fp.status_code == 200
+    dispatched = get_last_dispatched_reset()
+    assert dispatched is not None
+    assert dispatched["recipient"] == legacy_email
+    assert dispatched.get("account_type") == "google_only_notice"
+
+    # Cannot unlink Google while it is the only working login method
+    r_unlink_fail = local_client.post("/api/auth/me/unlink-google", headers=hdrs1)
+    assert r_unlink_fail.status_code == 400
+
+    # Set initial ProofMesh password -> transitions to google_and_email
+    r_set_pw = local_client.post(
+        "/api/auth/me/set-password",
+        headers=hdrs1,
+        json={"new_password": "AddedPass#2026!", "confirm_password": "AddedPass#2026!"},
+    )
+    assert r_set_pw.status_code == 200, r_set_pw.text
+    assert r_set_pw.json()["user"]["has_password"] is True
+    assert r_set_pw.json()["user"]["auth_provider"] == "google_and_email"
+
+    # Change password invalidates older sessions and returns a fresh valid token
+    r_chg = local_client.post(
+        "/api/auth/me/change-password",
+        headers=hdrs1,
+        json={
+            "current_password": "AddedPass#2026!",
+            "new_password": "RotatedPass#2026!",
+            "confirm_password": "RotatedPass#2026!",
+        },
+    )
+    assert r_chg.status_code == 200, r_chg.text
+    assert local_client.get("/api/auth/me", headers=hdrs1).status_code == 401
+    hdrs2 = {"Authorization": f"Bearer {r_chg.json()['access_token']}"}
+    assert local_client.get("/api/auth/me", headers=hdrs2).status_code == 200
+
+    # Now unlink Google works safely, then re-link via /me/link-google, then logout-all
+    r_unlink_ok = local_client.post("/api/auth/me/unlink-google", headers=hdrs2)
+    assert r_unlink_ok.status_code == 200
+    assert r_unlink_ok.json()["user"]["auth_provider"] == "email"
+    assert r_unlink_ok.json()["user"]["google_linked"] is False
+
+    r_relink = local_client.post(
+        "/api/auth/me/link-google",
+        headers=hdrs2,
+        json={"credential": "r" * 32},
+    )
+    assert r_relink.status_code == 200
+    assert r_relink.json()["user"]["auth_provider"] == "google_and_email"
+    assert r_relink.json()["user"]["google_linked"] is True
+
+    assert local_client.post("/api/auth/logout-all", headers=hdrs2).status_code == 200
+    assert local_client.get("/api/auth/me", headers=hdrs2).status_code == 401
+
+
+def test_google_oauth_access_token_and_account_switching(monkeypatch):
+    import json as _json
+    import urllib.request as _urllib_req
+
+    initialize_database()
+    local_client = TestClient(main.app)
+    ts = int(time.time() * 1000)
+    monkeypatch.setenv("GOOGLE_OAUTH_CLIENT_ID", "proofmesh-test-client.apps.googleusercontent.com")
+
+    mock_state = {
+        "aud": "proofmesh-test-client.apps.googleusercontent.com",
+        "expires_in": "3600",
+        "sub": f"oauth-acc-1-{ts}",
+        "email": f"switcher1_{ts}@gmail.com",
+        "email_verified": True,
+        "name": "Switcher One",
+    }
+
+    class _FakeResp:
+        def __init__(self, payload: dict):
+            self._raw = _json.dumps(payload).encode("utf-8")
+
+        def read(self):
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=8):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        if "oauth2.googleapis.com/tokeninfo" in url:
+            return _FakeResp({"aud": mock_state["aud"], "expires_in": mock_state["expires_in"]})
+        if "googleapis.com/oauth2/v3/userinfo" in url:
+            return _FakeResp({
+                "sub": mock_state["sub"],
+                "email": mock_state["email"],
+                "email_verified": mock_state["email_verified"],
+                "name": mock_state["name"],
+            })
+        raise AssertionError(f"Unexpected URL opened during mocked OAuth test: {url}")
+
+    monkeypatch.setattr(_urllib_req, "urlopen", fake_urlopen)
+
+    r1 = local_client.post(
+        "/api/auth/google",
+        json={"access_token": "ya29." + "a" * 30, "portal": "unified", "remember_me": True},
+    )
+    assert r1.status_code == 200, r1.text
+    assert r1.json()["user"]["auth_provider"] == "google"
+
+    # Switch to a different Google account -> creates separate user cleanly
+    mock_state["sub"] = f"oauth-acc-2-{ts}"
+    mock_state["email"] = f"switcher2_{ts}@gmail.com"
+    mock_state["name"] = "Switcher Two"
+    r2 = local_client.post(
+        "/api/auth/google",
+        json={"access_token": "ya29." + "b" * 30, "portal": "unified", "remember_me": True},
+    )
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["user"]["id"] != r1.json()["user"]["id"]
+
+    # Audience mismatch is rejected strictly
+    mock_state["aud"] = "wrong-client.apps.googleusercontent.com"
+    r_bad_aud = local_client.post(
+        "/api/auth/google",
+        json={"access_token": "ya29." + "c" * 30, "portal": "unified", "remember_me": True},
+    )
+    assert r_bad_aud.status_code == 401

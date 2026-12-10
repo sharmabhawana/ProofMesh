@@ -343,7 +343,15 @@ function MainDashboard() {
           <Register
             onSwitchToLogin={() => handleNavigatePublic("login")}
             onBackHome={() => handleNavigatePublic("home")}
-            onLoginSuccess={() => handleNavigate(intendedPage || "overview")}
+            onLoginSuccess={(target) => {
+              const dest =
+                target === "admin"
+                  ? "admin"
+                  : PRIVATE_PAGES.includes(intendedPage)
+                  ? intendedPage
+                  : target || "overview";
+              handleNavigate(dest);
+            }}
           />
         ) : unauthRoute === "forgot-password" ? (
           <ForgotPassword

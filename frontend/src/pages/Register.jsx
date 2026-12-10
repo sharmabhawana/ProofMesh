@@ -26,7 +26,7 @@ const PASSWORD_REQUIREMENTS = [
 ];
 
 export default function Register({ onSwitchToLogin, onBackHome, onLoginSuccess }) {
-  const { register } = useAuth();
+  const { register, login } = useAuth();
   const [authStep, setAuthStep] = useState("choose"); // "choose" | "email" | "link"
   const [linkPrompt, setLinkPrompt] = useState(null);
   const [fullName, setFullName] = useState("");
@@ -87,6 +87,15 @@ export default function Register({ onSwitchToLogin, onBackHome, onLoginSuccess }
     setLoading(true);
     try {
       await register(cleanUsername, cleanEmail, password, cleanFullName);
+      try {
+        const authData = await login(cleanEmail, password, "unified", true);
+        if (onLoginSuccess) {
+          onLoginSuccess(authData?.user?.role === "admin" ? "admin" : "overview");
+          return;
+        }
+      } catch {
+        // Fallback cleanly to manual sign-in state if immediate session creation fails
+      }
       setSuccess(true);
     } catch (err) {
       const detail = err?.response?.data?.detail;

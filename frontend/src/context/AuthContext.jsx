@@ -73,10 +73,35 @@ export function AuthProvider({ children }) {
     return data;
   };
 
-  const googleLogin = async (credential, portal = "unified", rememberMe = true, linkPassword = null) => {
-    const data = await authService.googleLogin(credential, portal, rememberMe, linkPassword);
+  const googleLogin = async (tokenOrPayload, portal = "unified", rememberMe = true, linkPassword = null) => {
+    const data = await authService.googleLogin(tokenOrPayload, portal, rememberMe, linkPassword);
     setToken(data.access_token);
     setUser(data.user);
+    return data;
+  };
+
+  const linkGoogle = async (tokenOrPayload) => {
+    const data = await authService.linkGoogle(tokenOrPayload);
+    if (data?.user) setUser(data.user);
+    return data;
+  };
+
+  const unlinkGoogle = async () => {
+    const data = await authService.unlinkGoogle();
+    if (data?.user) setUser(data.user);
+    return data;
+  };
+
+  const setAccountPassword = async (newPassword, confirmPassword) => {
+    const data = await authService.setPassword(newPassword, confirmPassword);
+    if (data?.user) setUser(data.user);
+    return data;
+  };
+
+  const changeAccountPassword = async (currentPassword, newPassword, confirmPassword) => {
+    const data = await authService.changePassword(currentPassword, newPassword, confirmPassword);
+    if (data?.access_token) setToken(data.access_token);
+    if (data?.user) setUser(data.user);
     return data;
   };
 
@@ -93,6 +118,15 @@ export function AuthProvider({ children }) {
     }
   };
 
+  const logoutAll = async () => {
+    try {
+      await authService.logoutAll();
+    } finally {
+      setToken(null);
+      setUser(null);
+    }
+  };
+
   const value = {
     user,
     token,
@@ -100,8 +134,13 @@ export function AuthProvider({ children }) {
     isLoading: loading,
     login,
     googleLogin,
+    linkGoogle,
+    unlinkGoogle,
+    setAccountPassword,
+    changeAccountPassword,
     register,
     logout,
+    logoutAll,
     refreshUser: checkAuth,
   };
 

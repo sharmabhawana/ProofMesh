@@ -79,6 +79,188 @@ def get_email_config() -> Dict[str, Any]:
     }
 
 
+def _dispatch_email_payload(
+    to_email: str,
+    subject: str,
+    text_content: str,
+    html_content: str,
+    result: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Send an email through Resend, SMTP, or development log fallback."""
+    global _LAST_DISPATCHED_RESET
+    config = get_email_config()
+    result["provider"] = config["provider"]
+
+    if config["provider"] == "resend":
+        try:
+            import resend
+            resend.api_key = config["resend_api_key"]
+
+            params = {
+                "from": config["smtp_from"],
+                "to": [to_email],
+                "subject": subject,
+                "html": html_content,
+                "text": text_content,
+            }
+            res = resend.Emails.send(params)
+            resend_id = res.get("id") if isinstance(res, dict) else (getattr(res, "id", None) or str(res))
+
+            result["delivered"] = True
+            result["provider_msg_id"] = resend_id
+            result["api_status"] = "accepted"
+            print(f"[EMAIL SERVICE SUCCESS] Resend SDK accepted email for {to_email} (Message ID: {resend_id})", flush=True)
+            _LAST_DISPATCHED_RESET = result
+            return result
+        except Exception as sdk_err:
+            err_type = type(sdk_err).__name__
+            raw_msg = str(sdk_err)
+            safe_msg = raw_msg.replace(config.get("resend_api_key", ""), "[REDACTED]") if config.get("resend_api_key") else raw_msg
+            result["error"] = f"Resend SDK dispatch failed ({err_type}): {safe_msg}"
+            print(f"[EMAIL SERVICE ERROR] Resend SDK dispatch failed ({err_type}): {safe_msg}", flush=True)
+
+            try:
+                req_data = json.dumps({
+                    "from": config["smtp_from"],
+                    "to": [to_email],
+                    "subject": subject,
+                    "html": html_content,
+                    "text": text_content,
+                }).encode("utf-8")
+
+                req = urllib.request.Request(
+                    "https://api.resend.com/emails",
+                    data=req_data,
+                    headers={
+                        "Authorization": f"Bearer {config['resend_api_key']}",
+                        "Content-Type": "application/json",
+                        "User-Agent": "ProofMesh-AuthService/1.0",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=12) as response:
+                    resp_body = response.read().decode("utf-8")
+                    resend_id = json.loads(resp_body).get("id")
+                    result["delivered"] = True
+                    result["provider_msg_id"] = resend_id
+                    result["api_status"] = "accepted"
+                    result["error"] = None
+                    print(f"[EMAIL SERVICE SUCCESS] Resend REST fallback accepted delivery for {to_email} (ID: {resend_id})", flush=True)
+                    _LAST_DISPATCHED_RESET = result
+                    return result
+            except Exception as fb_err:
+                fb_msg = str(fb_err).replace(config.get("resend_api_key", ""), "[REDACTED]") if config.get("resend_api_key") else str(fb_err)
+                result["error"] = f"Resend dispatch failed: {safe_msg} | Fallback: {fb_msg}"
+                print(f"[EMAIL SERVICE ERROR] Resend fallback failed: {fb_msg}", flush=True)
+
+    elif config["provider"] == "smtp":
+        try:
+            msg = EmailMessage()
+            msg["Subject"] = subject
+            msg["From"] = config["smtp_from"]
+            msg["To"] = to_email
+            msg.set_content(text_content)
+            msg.add_alternative(html_content, subtype="html")
+
+            host = config["smtp_host"]
+            port = config["smtp_port"]
+
+            if port == 465:
+                context = ssl.create_default_context()
+                with smtplib.SMTP_SSL(host, port, context=context, timeout=12) as server:
+                    if config["smtp_password"]:
+                        server.login(config["smtp_user"], config["smtp_password"])
+                    server.send_message(msg)
+            else:
+                with smtplib.SMTP(host, port, timeout=12) as server:
+                    server.ehlo()
+                    if config["smtp_tls"]:
+                        context = ssl.create_default_context()
+                        server.starttls(context=context)
+                        server.ehlo()
+                    if config["smtp_password"]:
+                        server.login(config["smtp_user"], config["smtp_password"])
+                    server.send_message(msg)
+
+            result["delivered"] = True
+            print(f"[EMAIL SERVICE SUCCESS] SMTP server {host}:{port} accepted delivery for {to_email}", flush=True)
+            _LAST_DISPATCHED_RESET = result
+            return result
+        except smtplib.SMTPAuthenticationError:
+            result["error"] = f"SMTP Authentication failed for user '{config['smtp_user']}'"
+            print("[EMAIL SERVICE ERROR] SMTP auth failed: check username/app-password.", flush=True)
+        except smtplib.SMTPException as smtp_err:
+            result["error"] = f"SMTP Protocol Error: {type(smtp_err).__name__}"
+            print(f"[EMAIL SERVICE ERROR] SMTP protocol error: {type(smtp_err).__name__}", flush=True)
+        except Exception as conn_err:
+            result["error"] = f"Connection failed to {config['smtp_host']}:{config['smtp_port']} ({type(conn_err).__name__})"
+            print(f"[EMAIL SERVICE ERROR] Connection failed to SMTP server: {type(conn_err).__name__}", flush=True)
+
+    print(
+        f"[EMAIL SERVICE NOTICE] Running in development mode for {to_email} ({subject}).\n"
+        f"  To enable live email dispatch, set SMTP_HOST & SMTP_USER or RESEND_API_KEY in .env.",
+        flush=True,
+    )
+    result["delivered"] = True
+    result["delivery_mode"] = "development_logged"
+    _LAST_DISPATCHED_RESET = result
+    return result
+
+
+def send_google_account_notice_email(to_email: str) -> Dict[str, Any]:
+    """
+    Inform a passwordless Google-only user who requested Forgot Password that
+    their account uses Google Sign-In rather than a separate ProofMesh password.
+    """
+    config = get_email_config()
+    login_url = f"{config['frontend_url']}/login"
+    subject = "Sign In to ProofMesh with Google"
+    text_content = (
+        f"Hello,\n\n"
+        f"We received a password reset request for your ProofMesh account ({to_email}).\n\n"
+        f"Your account is configured to sign in with Google and does not have a ProofMesh password yet.\n\n"
+        f"You can sign in directly using 'Continue with Google' at:\n"
+        f"{login_url}\n\n"
+        f"Once signed in, you can optionally add an email password from Settings -> Account Security.\n\n"
+        f"If you did not make this request, you can safely ignore this email.\n\n"
+        f"Regards,\nProofMesh Security Team\n"
+    )
+    html_content = f"""<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>{subject}</title></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background:#0b0f19; color:#e5e7eb; padding:24px;">
+  <div style="max-width:520px;margin:0 auto;background:#111827;border:1px solid #1f2937;border-radius:14px;padding:32px;">
+    <div style="font-size:20px;font-weight:800;color:#ffffff;margin-bottom:12px;">Proof<span style="color:#3b82f6;">Mesh</span></div>
+    <h2 style="font-size:16px;color:#ffffff;margin:0 0 12px;">Sign In with Google</h2>
+    <p style="font-size:13px;line-height:1.65;color:#9ca3af;">
+      We received a password reset request for <strong>{to_email}</strong>.
+      This ProofMesh account was created using <strong>Google Sign-In</strong> and does not currently use a ProofMesh password.
+    </p>
+    <p style="font-size:13px;line-height:1.65;color:#9ca3af;">
+      Use <strong>Continue with Google</strong> on the login page to access your workspace. If you also want password sign-in, you can set a password anytime under <strong>Settings &rarr; Account Security</strong>.
+    </p>
+    <div style="margin:24px 0;text-align:center;">
+      <a href="{login_url}" style="display:inline-block;background:#2563eb;color:#ffffff;padding:12px 26px;border-radius:8px;text-decoration:none;font-weight:700;font-size:13px;">Go to ProofMesh Sign In</a>
+    </div>
+    <p style="font-size:11px;color:#6b7280;margin:0;">If you did not request this, you can safely ignore this email.</p>
+  </div>
+</body>
+</html>"""
+    return _dispatch_email_payload(
+        to_email=to_email,
+        subject=subject,
+        text_content=text_content,
+        html_content=html_content,
+        result={
+            "recipient": to_email,
+            "role_scope": "user",
+            "account_type": "google_only_notice",
+            "delivered": False,
+            "error": None,
+        },
+    )
+
+
 def send_password_reset_email(
     to_email: str,
     raw_token: str,
@@ -93,16 +275,13 @@ def send_password_reset_email(
     - role_scope: 'user' or 'admin' (adjusts reset link and branding)
     - expires_minutes: validity window (default: 15 minutes)
     """
-    global _LAST_DISPATCHED_RESET
     config = get_email_config()
 
     is_admin = (role_scope == "admin")
     reset_link = f"{config['frontend_url']}/reset-password?token={raw_token}&mode={role_scope}"
 
-    # Professional ProofMesh Subject Line
     subject = "Reset Your ProofMesh Administrator Password" if is_admin else "Reset Your ProofMesh Password"
 
-    # Exact Plaintext Body per Section 10 specification
     role_label = " ProofMesh Administrator" if is_admin else ""
     text_content = (
         f"Hello,\n\n"
@@ -116,7 +295,6 @@ def send_password_reset_email(
         f"ProofMesh Security Team\n"
     )
 
-    # Theme colors: Blue for user, Amber for admin
     accent_color = "#f59e0b" if is_admin else "#3b82f6"
     accent_dark = "#d97706" if is_admin else "#1d4ed8"
     portal_badge = "ADMINISTRATOR RECOVERY" if is_admin else "ACCOUNT RECOVERY"
@@ -250,145 +428,21 @@ def send_password_reset_email(
 </body>
 </html>"""
 
-    result: Dict[str, Any] = {
-        "recipient": to_email,
-        "role_scope": role_scope,
-        "reset_link": reset_link,
-        "token": raw_token,
-        "expires_minutes": expires_minutes,
-        "provider": config["provider"],
-        "delivered": False,
-        "error": None,
-    }
-
-    # ------------------------------------------------------------------------
-    # 1. Resend API Provider (Official Resend Python SDK with HTTPS fallback)
-    # ------------------------------------------------------------------------
-    if config["provider"] == "resend":
-        try:
-            import resend
-            resend.api_key = config["resend_api_key"]
-
-            params = {
-                "from": config["smtp_from"],
-                "to": [to_email],
-                "subject": subject,
-                "html": html_content,
-                "text": text_content,
-            }
-            res = resend.Emails.send(params)
-            resend_id = res.get("id") if isinstance(res, dict) else (getattr(res, "id", None) or str(res))
-            
-            result["delivered"] = True
-            result["provider_msg_id"] = resend_id
-            result["api_status"] = "accepted"
-            print(f"[EMAIL SERVICE SUCCESS] Resend SDK accepted email for {to_email} (Message ID: {resend_id})", flush=True)
-            _LAST_DISPATCHED_RESET = result
-            return result
-        except Exception as sdk_err:
-            err_type = type(sdk_err).__name__
-            raw_msg = str(sdk_err)
-            safe_msg = raw_msg.replace(config.get("resend_api_key", ""), "[REDACTED]") if config.get("resend_api_key") else raw_msg
-            result["error"] = f"Resend SDK dispatch failed ({err_type}): {safe_msg}"
-            print(f"[EMAIL SERVICE ERROR] Resend SDK dispatch failed ({err_type}): {safe_msg}", flush=True)
-
-            # Robust fallback: attempt direct REST HTTPS if SDK had a network or serialization glitch
-            try:
-                req_data = json.dumps({
-                    "from": config["smtp_from"],
-                    "to": [to_email],
-                    "subject": subject,
-                    "html": html_content,
-                    "text": text_content,
-                }).encode("utf-8")
-
-                req = urllib.request.Request(
-                    "https://api.resend.com/emails",
-                    data=req_data,
-                    headers={
-                        "Authorization": f"Bearer {config['resend_api_key']}",
-                        "Content-Type": "application/json",
-                        "User-Agent": "ProofMesh-AuthService/1.0",
-                    },
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=12) as response:
-                    resp_body = response.read().decode("utf-8")
-                    resend_id = json.loads(resp_body).get("id")
-                    result["delivered"] = True
-                    result["provider_msg_id"] = resend_id
-                    result["api_status"] = "accepted"
-                    result["error"] = None
-                    print(f"[EMAIL SERVICE SUCCESS] Resend REST fallback accepted delivery for {to_email} (ID: {resend_id})", flush=True)
-                    _LAST_DISPATCHED_RESET = result
-                    return result
-            except Exception as fb_err:
-                fb_msg = str(fb_err).replace(config.get("resend_api_key", ""), "[REDACTED]") if config.get("resend_api_key") else str(fb_err)
-                result["error"] = f"Resend dispatch failed: {safe_msg} | Fallback: {fb_msg}"
-                print(f"[EMAIL SERVICE ERROR] Resend fallback failed: {fb_msg}", flush=True)
-
-    # ------------------------------------------------------------------------
-    # 2. SMTP Provider (Port 587 STARTTLS or Port 465 SSL/TLS)
-    # ------------------------------------------------------------------------
-    elif config["provider"] == "smtp":
-        try:
-            msg = EmailMessage()
-            msg["Subject"] = subject
-            msg["From"] = config["smtp_from"]
-            msg["To"] = to_email
-            msg.set_content(text_content)
-            msg.add_alternative(html_content, subtype="html")
-
-            host = config["smtp_host"]
-            port = config["smtp_port"]
-
-            if port == 465:
-                # SSL directly on connection
-                context = ssl.create_default_context()
-                with smtplib.SMTP_SSL(host, port, context=context, timeout=12) as server:
-                    if config["smtp_password"]:
-                        server.login(config["smtp_user"], config["smtp_password"])
-                    server.send_message(msg)
-            else:
-                # Standard SMTP with optional STARTTLS (port 587 / 25 / 2525)
-                with smtplib.SMTP(host, port, timeout=12) as server:
-                    server.ehlo()
-                    if config["smtp_tls"]:
-                        context = ssl.create_default_context()
-                        server.starttls(context=context)
-                        server.ehlo()
-                    if config["smtp_password"]:
-                        server.login(config["smtp_user"], config["smtp_password"])
-                    server.send_message(msg)
-
-            result["delivered"] = True
-            print(f"[EMAIL SERVICE SUCCESS] SMTP server {host}:{port} accepted delivery for {to_email}", flush=True)
-            _LAST_DISPATCHED_RESET = result
-            return result
-        except smtplib.SMTPAuthenticationError as auth_err:
-            result["error"] = f"SMTP Authentication failed for user '{config['smtp_user']}'"
-            print(f"[EMAIL SERVICE ERROR] SMTP auth failed: check username/app-password.", flush=True)
-        except smtplib.SMTPException as smtp_err:
-            result["error"] = f"SMTP Protocol Error: {type(smtp_err).__name__}"
-            print(f"[EMAIL SERVICE ERROR] SMTP protocol error: {type(smtp_err).__name__}", flush=True)
-        except Exception as conn_err:
-            result["error"] = f"Connection failed to {config['smtp_host']}:{config['smtp_port']} ({type(conn_err).__name__})"
-            print(f"[EMAIL SERVICE ERROR] Connection failed to SMTP server: {type(conn_err).__name__}", flush=True)
-
-    # ------------------------------------------------------------------------
-    # 3. Development / Headless Test Fallback
-    # ------------------------------------------------------------------------
-    # Safe notice for developers: instructions on how to configure live delivery
-    print(
-        f"[EMAIL SERVICE NOTICE] Running in development mode. "
-        f"Password reset link generated for {to_email} (scope={role_scope}): {reset_link}\n"
-        f"  To enable live email dispatch, set SMTP_HOST & SMTP_USER or RESEND_API_KEY in .env.",
-        flush=True,
+    return _dispatch_email_payload(
+        to_email=to_email,
+        subject=subject,
+        text_content=text_content,
+        html_content=html_content,
+        result={
+            "recipient": to_email,
+            "role_scope": role_scope,
+            "reset_link": reset_link,
+            "token": raw_token,
+            "expires_minutes": expires_minutes,
+            "delivered": False,
+            "error": None,
+        },
     )
-    result["delivered"] = True  # Accepted in development mode
-    result["delivery_mode"] = "development_logged"
-    _LAST_DISPATCHED_RESET = result
-    return result
 
 
 def get_last_dispatched_reset() -> Optional[Dict[str, Any]]:

@@ -11,9 +11,13 @@ Provides endpoints for:
 """
 
 import hashlib
+import json
 import os
 import re
 import secrets
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 
@@ -26,10 +30,14 @@ from auth.auth_database import (
     create_user,
     find_user_by_email,
     find_user_by_google_sub,
+    find_user_by_id,
     find_user_by_username,
     find_user_by_username_or_email,
     link_google_account,
     list_users,
+    revoke_all_user_sessions,
+    set_user_password,
+    unlink_google_account,
     update_user_status,
     revoke_token,
     create_password_reset_token,
@@ -68,7 +76,7 @@ from auth.security import (
     REMEMBER_ME_TOKEN_EXPIRE_MINUTES,
 )
 
-from auth.email_service import send_password_reset_email
+from auth.email_service import send_password_reset_email, send_google_account_notice_email
 
 router = APIRouter(
     prefix="/api/auth",
@@ -98,6 +106,7 @@ def public_user(user):
         "role": user_dict["role"],
         "is_active": bool(user_dict["is_active"]),
         "auth_provider": user_dict.get("auth_provider") or "email",
+        "has_password": bool(user_dict.get("has_password", True)),
         "google_linked": bool(user_dict.get("google_linked")),
         "created_at": str(user_dict.get("created_at", "")),
     }
@@ -216,9 +225,14 @@ def login_user(
     identifier = form_data.username.strip()
     user = find_user_by_username_or_email(identifier)
 
-    # Verify password with constant-time computation
+    # Verify password with constant-time computation (reject passwordless OAuth placeholders cleanly)
     stored_hash = user["password_hash"] if user else ""
-    is_valid = verify_password(form_data.password, stored_hash)
+    has_pw = bool(user.get("has_password", True)) if user else False
+    is_valid = (
+        verify_password(form_data.password, stored_hash)
+        if (user and has_pw and not str(stored_hash).startswith("oauth:"))
+        else False
+    )
 
     if not user or not is_valid:
         raise HTTPException(
@@ -343,12 +357,213 @@ def logout_user(
     }
 
 
+@router.post("/logout-all")
+def logout_all_sessions(
+    request: Request,
+    token: str = Depends(oauth2_scheme),
+    current_user: dict = Depends(get_current_user),
+):
+    """Invalidate all active JWT sessions for the current user across all devices."""
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    revoke_token(token_hash, current_user["id"], datetime.now(timezone.utc) + timedelta(hours=24))
+    invalidated_at = revoke_all_user_sessions(current_user["id"])
+    record_admin_audit_log(
+        action="USER_LOGOUT_ALL_SESSIONS",
+        actor_user_id=current_user["id"],
+        actor_email=current_user["email"],
+        ip_address=get_client_ip(request),
+    )
+    return {
+        "message": "All active sessions have been signed out.",
+        "revoked": True,
+        "invalidated_at": str(invalidated_at) if invalidated_at else None,
+    }
+
+
 @router.get("/me")
 def get_profile(
     current_user=Depends(get_current_user)
 ):
     """Return the profile of the currently authenticated user."""
     return public_user(current_user)
+
+
+class SetPasswordRequest(BaseModel):
+    new_password: str = Field(min_length=8, max_length=128)
+    confirm_password: str = Field(min_length=8, max_length=128)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+    confirm_password: str = Field(min_length=8, max_length=128)
+
+
+class LinkGoogleAccountRequest(BaseModel):
+    credential: Optional[str] = Field(default=None, min_length=20)
+    access_token: Optional[str] = Field(default=None, min_length=20)
+
+
+@router.post("/me/set-password")
+def set_account_password(
+    data: SetPasswordRequest,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    """Allow passwordless (Google-only) accounts to set an initial ProofMesh password."""
+    fresh_user = find_user_by_id(current_user["id"])
+    if not fresh_user:
+        raise HTTPException(status_code=404, detail="User account not found.")
+    if bool(fresh_user["has_password"]) and not str(fresh_user["password_hash"] or "").startswith("oauth:"):
+        raise HTTPException(
+            status_code=400,
+            detail="Your account already has a password. Use change password instead.",
+        )
+    if data.new_password != data.confirm_password:
+        raise HTTPException(status_code=400, detail="Passwords do not match.")
+    try:
+        validate_password_strength(data.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if not set_user_password(current_user["id"], hash_password(data.new_password)):
+        raise HTTPException(status_code=500, detail="Failed to set account password.")
+
+    record_admin_audit_log(
+        action="USER_PASSWORD_CREATED",
+        actor_user_id=current_user["id"],
+        actor_email=current_user["email"],
+        ip_address=get_client_ip(request),
+    )
+    updated = find_user_by_id(current_user["id"])
+    return {
+        "message": "ProofMesh password created successfully. You can now sign in with Email or Google.",
+        "user": public_user(updated),
+    }
+
+
+@router.post("/me/change-password")
+def change_account_password(
+    data: ChangePasswordRequest,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    """Update an existing account password, invalidating older sessions and returning a fresh token."""
+    fresh_user = find_user_by_id(current_user["id"])
+    if not fresh_user:
+        raise HTTPException(status_code=404, detail="User account not found.")
+    if not bool(fresh_user["has_password"]) or str(fresh_user["password_hash"] or "").startswith("oauth:"):
+        raise HTTPException(
+            status_code=400,
+            detail="This account does not have a password yet. Create one using Set Password.",
+        )
+    if not verify_password(data.current_password, fresh_user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Current password is incorrect.")
+    if data.new_password != data.confirm_password:
+        raise HTTPException(status_code=400, detail="New passwords do not match.")
+    try:
+        validate_password_strength(data.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if not set_user_password(current_user["id"], hash_password(data.new_password)):
+        raise HTTPException(status_code=500, detail="Failed to update password.")
+
+    revoke_all_user_sessions(current_user["id"])
+    role_for_token = "admin" if is_owner_admin(dict(fresh_user)) else "user"
+    fresh_token = create_access_token(current_user["id"], role=role_for_token)
+    record_admin_audit_log(
+        action="USER_PASSWORD_CHANGED",
+        actor_user_id=current_user["id"],
+        actor_email=current_user["email"],
+        ip_address=get_client_ip(request),
+    )
+    updated = find_user_by_id(current_user["id"])
+    return {
+        "message": "Password updated successfully. Other sessions have been signed out.",
+        "access_token": fresh_token,
+        "token_type": "bearer",
+        "user": public_user(updated),
+    }
+
+
+@router.post("/me/link-google")
+def link_current_user_google(
+    data: LinkGoogleAccountRequest,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    """Link a verified Google account to the currently authenticated user."""
+    client_id = _resolve_google_client_id()
+    if not client_id:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google OAuth is not configured on the server.",
+        )
+
+    idinfo = _verify_google_identity(data.credential, data.access_token, client_id)
+    google_sub = str(idinfo.get("sub") or "").strip()
+    google_email = (idinfo.get("email") or "").strip().lower()
+    full_name = (idinfo.get("name") or "").strip()[:100] or None
+
+    existing_sub_owner = find_user_by_google_sub(google_sub)
+    if existing_sub_owner and existing_sub_owner.id != current_user["id"]:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This Google account is already linked to another ProofMesh account.",
+        )
+
+    existing_email_owner = find_user_by_email(google_email)
+    if existing_email_owner and existing_email_owner.id != current_user["id"]:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This Google email already belongs to a different ProofMesh account.",
+        )
+
+    fresh_user = find_user_by_id(current_user["id"])
+    if fresh_user and fresh_user.google_sub and fresh_user.google_sub != google_sub:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Your account is already linked to a different Google account. Unlink it first to switch.",
+        )
+
+    if not link_google_account(current_user["id"], google_sub, full_name=full_name):
+        raise HTTPException(status_code=400, detail="Could not link Google account.")
+
+    record_admin_audit_log(
+        action="USER_LINKED_GOOGLE",
+        actor_user_id=current_user["id"],
+        actor_email=current_user["email"],
+        ip_address=get_client_ip(request),
+        details={"google_email": google_email},
+    )
+    updated = find_user_by_id(current_user["id"])
+    return {
+        "message": "Google account connected successfully.",
+        "user": public_user(updated),
+    }
+
+
+@router.post("/me/unlink-google")
+def unlink_current_user_google(
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    """Unlink Google Sign-In only if the user has a password sign-in method configured."""
+    ok, msg = unlink_google_account(current_user["id"])
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    record_admin_audit_log(
+        action="USER_UNLINKED_GOOGLE",
+        actor_user_id=current_user["id"],
+        actor_email=current_user["email"],
+        ip_address=get_client_ip(request),
+    )
+    updated = find_user_by_id(current_user["id"])
+    return {
+        "message": msg,
+        "user": public_user(updated),
+    }
 
 
 @router.get("/admin/users")
@@ -401,7 +616,8 @@ def admin_update_user(
 
 
 class GoogleAuthRequest(BaseModel):
-    credential: str = Field(min_length=20)
+    credential: Optional[str] = Field(default=None, min_length=20)
+    access_token: Optional[str] = Field(default=None, min_length=20)
     portal: str = Field(default="unified", pattern="^(user|admin|unified)$")
     remember_me: bool = Field(default=False)
     link_password: Optional[str] = Field(default=None, max_length=128)
@@ -413,6 +629,124 @@ def _resolve_google_client_id() -> str:
         or os.getenv("GOOGLE_CLIENT_ID")
         or ""
     ).strip()
+
+
+def _verify_google_access_token(access_token: str, client_id: str) -> dict:
+    """
+    Verify a Google OAuth2 access token directly with Google endpoints:
+    1) /oauth2/v3/tokeninfo checks audience (`aud`/`azp`) matches GOOGLE_OAUTH_CLIENT_ID and expiry > 0.
+    2) /oauth2/v3/userinfo fetches verified `sub`, `email`, `email_verified`, and `name`.
+    """
+    tokeninfo_url = "https://oauth2.googleapis.com/tokeninfo?" + urllib.parse.urlencode(
+        {"access_token": access_token}
+    )
+    req_info = urllib.request.Request(
+        tokeninfo_url,
+        headers={"User-Agent": "ProofMesh-OAuth/1.0"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req_info, timeout=8) as resp:
+            token_meta = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Invalid Google access token (status {exc.code}).",
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Unable to verify Google access token: {exc}",
+        )
+
+    token_aud = (token_meta.get("aud") or token_meta.get("azp") or "").strip()
+    if token_aud != client_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google access token audience mismatch.",
+        )
+
+    try:
+        expires_in = int(token_meta.get("expires_in") or 0)
+    except (TypeError, ValueError):
+        expires_in = 0
+    if expires_in <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google access token is expired.",
+        )
+
+    userinfo_req = urllib.request.Request(
+        "https://www.googleapis.com/oauth2/v3/userinfo",
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "User-Agent": "ProofMesh-OAuth/1.0",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(userinfo_req, timeout=8) as resp:
+            userinfo = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Unable to load verified Google user profile: {exc}",
+        )
+
+    if not userinfo.get("sub") and token_meta.get("sub"):
+        userinfo["sub"] = token_meta.get("sub")
+    if not userinfo.get("email") and token_meta.get("email"):
+        userinfo["email"] = token_meta.get("email")
+    if "email_verified" not in userinfo and "email_verified" in token_meta:
+        userinfo["email_verified"] = token_meta.get("email_verified")
+    return userinfo
+
+
+def _verify_google_identity(
+    credential: Optional[str],
+    access_token: Optional[str],
+    client_id: str,
+) -> dict:
+    """Verify either a Google ID token (`credential`) or OAuth2 `access_token` against Google."""
+    if not credential and not access_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A Google OAuth token (credential or access_token) is required.",
+        )
+
+    if credential:
+        try:
+            from google.oauth2 import id_token as google_id_token
+            from google.auth.transport import requests as google_requests
+
+            idinfo = google_id_token.verify_oauth2_token(
+                credential,
+                google_requests.Request(),
+                client_id,
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=f"Invalid Google OAuth credential: {exc}",
+            )
+
+        if idinfo.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
+            raise HTTPException(status_code=401, detail="Invalid Google token issuer.")
+    else:
+        idinfo = _verify_google_access_token(access_token, client_id)
+
+    verified_raw = idinfo.get("email_verified")
+    is_email_verified = verified_raw is True or str(verified_raw).strip().lower() == "true"
+    if not is_email_verified:
+        raise HTTPException(status_code=403, detail="Google account email must be verified.")
+
+    if not (idinfo.get("email") or "").strip():
+        raise HTTPException(status_code=400, detail="Google token did not include an email address.")
+
+    if not str(idinfo.get("sub") or "").strip():
+        raise HTTPException(status_code=400, detail="Google token did not include a stable subject identifier (sub).")
+
+    return idinfo
 
 
 @router.get("/oauth/config")
@@ -432,9 +766,9 @@ def get_oauth_configuration():
 @router.post("/google")
 def google_oauth_login(data: GoogleAuthRequest, request: Request):
     """
-    Real Google OAuth 2.0 ID-token authentication endpoint.
-    Cryptographically verifies Google JWT signature, issuer, expiration,
-    audience against GOOGLE_OAUTH_CLIENT_ID, and verified email status.
+    Real Google OAuth 2.0 authentication endpoint.
+    Cryptographically verifies Google token (ID token or OAuth2 token),
+    issuer/audience against GOOGLE_OAUTH_CLIENT_ID, expiry, verified email, and immutable `sub`.
     """
     client_ip = get_client_ip(request)
     if not login_rate_limiter.is_allowed(client_ip):
@@ -450,34 +784,10 @@ def google_oauth_login(data: GoogleAuthRequest, request: Request):
             detail="Google OAuth is not configured on the server. Set GOOGLE_OAUTH_CLIENT_ID.",
         )
 
-    try:
-        from google.oauth2 import id_token as google_id_token
-        from google.auth.transport import requests as google_requests
-
-        idinfo = google_id_token.verify_oauth2_token(
-            data.credential,
-            google_requests.Request(),
-            client_id,
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Invalid Google OAuth credential: {exc}",
-        )
-
-    if idinfo.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
-        raise HTTPException(status_code=401, detail="Invalid Google token issuer.")
-
-    if not idinfo.get("email_verified"):
-        raise HTTPException(status_code=403, detail="Google account email must be verified.")
+    idinfo = _verify_google_identity(data.credential, data.access_token, client_id)
 
     email = (idinfo.get("email") or "").strip().lower()
-    if not email:
-        raise HTTPException(status_code=400, detail="Google token did not include an email address.")
-
     google_sub = str(idinfo.get("sub") or "").strip()
-    if not google_sub:
-        raise HTTPException(status_code=400, detail="Google token did not include a stable subject identifier (sub).")
 
     full_name = (idinfo.get("name") or email.split("@")[0]).strip()[:100]
     owner_emails = get_configured_admin_emails()
@@ -496,33 +806,50 @@ def google_oauth_login(data: GoogleAuthRequest, request: Request):
                     detail="This email address is already linked to a different Google account.",
                 )
 
-            # Scenario C: Existing Email/Password user without Google linked yet — require password verification
-            if not data.link_password:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail={
-                        "code": "linking_required",
-                        "linking_required": True,
-                        "email": email,
-                        "message": "An account with this email already exists. Enter your existing ProofMesh password to confirm linking Google Sign-In.",
-                    },
-                )
-
-            if not verify_password(data.link_password, existing_by_email["password_hash"]):
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Incorrect ProofMesh password. Cannot link Google Sign-In without verifying existing account ownership.",
-                )
-
-            link_google_account(existing_by_email["id"], google_sub, full_name=full_name)
-            record_admin_audit_log(
-                action="OAUTH_GOOGLE_LINKED",
-                actor_user_id=existing_by_email["id"],
-                actor_email=email,
-                ip_address=client_ip,
-                details={"provider": "google"},
+            # Scenario D: Passwordless / Google-only account (including legacy OAuth rows missing `google_sub`)
+            is_google_only = (
+                not bool(existing_by_email["has_password"])
+                or str(existing_by_email["password_hash"] or "").startswith("oauth:")
+                or (existing_by_email["auth_provider"] or "").strip().lower() == "google"
             )
-            user = find_user_by_google_sub(google_sub)
+            if is_google_only:
+                link_google_account(existing_by_email["id"], google_sub, full_name=full_name)
+                record_admin_audit_log(
+                    action="OAUTH_GOOGLE_SUB_BACKFILLED",
+                    actor_user_id=existing_by_email["id"],
+                    actor_email=email,
+                    ip_address=client_ip,
+                    details={"provider": "google"},
+                )
+                user = find_user_by_google_sub(google_sub)
+            else:
+                # Scenario C: Existing Email/Password user without Google linked yet — require password verification
+                if not data.link_password:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail={
+                            "code": "linking_required",
+                            "linking_required": True,
+                            "email": email,
+                            "message": "An account with this email already exists. Enter your existing ProofMesh password to confirm linking Google Sign-In.",
+                        },
+                    )
+
+                if not verify_password(data.link_password, existing_by_email["password_hash"]):
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Incorrect ProofMesh password. Cannot link Google Sign-In without verifying existing account ownership.",
+                    )
+
+                link_google_account(existing_by_email["id"], google_sub, full_name=full_name)
+                record_admin_audit_log(
+                    action="OAUTH_GOOGLE_LINKED",
+                    actor_user_id=existing_by_email["id"],
+                    actor_email=email,
+                    ip_address=client_ip,
+                    details={"provider": "google"},
+                )
+                user = find_user_by_google_sub(google_sub)
         else:
             # Scenario A: Brand new user — auto-create isolated empty workspace bound to `google_sub`
             local_part = re.sub(r"[^a-zA-Z0-9_.-]", "_", email.split("@")[0])[:32] or "user"
@@ -543,6 +870,7 @@ def google_oauth_login(data: GoogleAuthRequest, request: Request):
                 full_name=full_name,
                 google_sub=google_sub,
                 auth_provider="google",
+                has_password=False,
             )
             user = find_user_by_google_sub(google_sub)
 
@@ -723,13 +1051,16 @@ def forgot_password(data: ForgotPasswordRequest, request: Request):
     email = data.email.strip().lower()
     user = find_user_by_email(email)
     if user and user.get("is_active"):
-        raw_token = create_password_reset_token(user["id"], role_scope="user", expires_minutes=15)
-        send_password_reset_email(
-            to_email=email,
-            raw_token=raw_token,
-            role_scope="user",
-            expires_minutes=15,
-        )
+        if not bool(user.get("has_password", True)) or str(user["password_hash"] or "").startswith("oauth:"):
+            send_google_account_notice_email(to_email=email)
+        else:
+            raw_token = create_password_reset_token(user["id"], role_scope="user", expires_minutes=15)
+            send_password_reset_email(
+                to_email=email,
+                raw_token=raw_token,
+                role_scope="user",
+                expires_minutes=15,
+            )
 
     return generic_response
 
